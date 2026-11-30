@@ -2,6 +2,8 @@ import db from '../config/database.js';
 import { enqueueGtmJourney } from './queue/index.js';
 import GtmJourneyService from './GtmJourneyService.js';
 import ChatHeadV1Service from './ChatHeadV1Service.js';
+import { isSingleSend, planWaSend, planWaSingle, singleSendParams } from './waSendPlan.js';
+import type { WaSendPlan } from './waSendPlan.js';
 import { buildWaVars, withWaUtm, missingItemFields, isItemBased } from '../utils/placeholderResolver.js';
 import { getAffinityVarsMany } from './affinityVars.js';
 import SkipLogService from './SkipLogService.js';
@@ -229,6 +231,40 @@ class ContinuousJourneyService {
     }
     if (!valid.length) return { broadcasts: 0, sent: 0, exited };
 
+    // Send type 'single' (WA_JOURNEY_SINGLE_SEND): one ChatHead single-send per contact.
+    const single = isSingleSend(node.data?.waSendMode);
+    const singlePlan = single ? await planWaSingle({ templateId: waTpl as string | number, channelId: waCh }) : null;
+    if (singlePlan?.kind === 'retry') {
+      console.warn(`[Continuous] WhatsApp single journey=${journeyId} node=${nodeId} template=${waTpl}: ${singlePlan.error} — will retry`);
+      return { broadcasts: 0, sent: 0, exited };
+    }
+    if (singlePlan?.kind === 'blocked') {
+      const { kind: _k, ...why } = singlePlan;
+      for (const v of valid) {
+        await logEvent(v.e.id, 'action_blocked', { ...why, templateId: waTpl });
+        await this.advance(v.e.id, journeyId, nodeId);
+      }
+      return { broadcasts: 0, sent: 0, exited };
+    }
+
+    // Standard vs carousel .data — from ChatHead's templates/get (WA_JOURNEY_CAROUSEL).
+    // A single send has no .data file, so it skips this.
+    const plan: WaSendPlan = single ? { kind: 'standard' } : await planWaSend({ templateId: waTpl, savedFormat: node.data?.waTemplateFormat, cards: node.data?.waCards });
+    if (plan.kind === 'retry') {
+      // Nothing sent, nothing advanced: the rows are reclaimed after the 10-min window.
+      console.warn(`[Continuous] WhatsApp journey=${journeyId} node=${nodeId} template=${waTpl}: ${plan.error} — will retry`);
+      return { broadcasts: 0, sent: 0, exited };
+    }
+    if (plan.kind === 'blocked') {
+      const { kind: _k, ...why } = plan;
+      for (const v of valid) {
+        await logEvent(v.e.id, 'action_blocked', { ...why, templateId: waTpl });
+        await this.advance(v.e.id, journeyId, nodeId);
+      }
+      return { broadcasts: 0, sent: 0, exited };
+    }
+    const carousel = plan.kind === 'carousel' ? plan.carousel : null;
+
     // Batch-fetch the triggering events so each recipient's .data record can carry the
     // SAME dynamic keys the email uses (item_name, item_image, …) — resolved per entry
     // via placeholderResolver. No event → item keys resolve blank and are omitted.
@@ -248,7 +284,8 @@ class ContinuousJourneyService {
     const complete: ContinuousWaRecipient[] = [];
     for (const v of valid) {
       const ev = evMap[v.e.last_event_id!] || { raw_payload: {} };
-      if (isItemBased(ev.event_name!, v.e.item_id)) {
+      // A carousel row carries no item_* keys (only card images), so the item guard doesn't apply.
+      if (!carousel && isItemBased(ev.event_name!, v.e.item_id)) {
         // Check the ACTUAL .data values we send (buildWaVars) — same as the per-message path.
         const miss = missingItemFields(buildWaVars({ contact: v.c, event: ev, payload: ev.raw_payload }));
         if (miss.length) {
@@ -276,6 +313,39 @@ class ContinuousJourneyService {
     // product_affinity_* / service_affinity_* for every recipient — one query.
     const affMap = await getAffinityVarsMany(sendable.map(v => v.e.unified_id));
 
+    // ── Single send: one ChatHead single-send call per contact ──
+    if (singlePlan?.kind === 'single') {
+      let sent = 0;
+      for (const v of sendable) {
+        const ev = evMap[v.e.last_event_id!] || { raw_payload: {} };
+        const vars = withWaUtm(buildWaVars({ contact: v.c, event: ev, payload: ev.raw_payload, affinity: affMap.get(String(v.e.unified_id)) }),
+                               { journeyId, nodeId, unifiedId: v.e.unified_id });
+        const params = singleSendParams(singlePlan, vars as Record<string, unknown>);
+        const r = params.missing
+          ? { ok: false as const, error: `missing_template_vars:${params.missing.join(',')}` }
+          : await ChatHeadV1Service.sendSingle({ number: singlePlan.number, phone: v.phone, templateCode: singlePlan.templateCode,
+                                                 templateVars: params.templateVars, buttonVars: params.buttonVars });
+        if (!r.ok) releaseWaSend({ unifiedId: v.e.unified_id, email: v.c.email, phone: v.phone });
+        const status = r.ok ? 'sent' : (params.missing ? 'blocked' : 'failed');
+        await db.query(
+          `INSERT INTO whatsapp_send_log
+             (unified_id, phone, contact_name, channel_id, template_id, template_name,
+              journey_id, node_id, external_id, status, source, error, sent_at)
+           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,'gtm_journey',$11,
+                   CASE WHEN $10='sent' THEN NOW() ELSE NULL END)`,
+          [v.c.id, v.phone, v.c.name || null, parseInt(waCh as string), parseInt(waTpl as string),
+           node.data?.waTemplateName || null, journeyId, nodeId, r.ok ? r.wamid : null,
+           status, r.ok ? null : String(r.error).slice(0, 500)]
+        ).catch(() => {});
+        await logEvent(v.e.id, r.ok ? 'action_sent' : (params.missing ? 'action_blocked' : 'action_failed'),
+          { channel: 'whatsapp', single: true, wamid: r.ok ? r.wamid : null, ...(r.ok ? {} : { error: r.error }) });
+        await this.advance(v.e.id, journeyId, nodeId);
+        if (r.ok) sent++;
+      }
+      console.log(`[Continuous] WhatsApp SINGLE journey=${journeyId} node=${nodeId} sent=${sent}/${sendable.length}`);
+      return { broadcasts: 0, sent, exited };
+    }
+
     // ── ONE ChatHead broadcast for the whole group ──
     let result: Awaited<ReturnType<typeof ChatHeadV1Service.sendBroadcast>> | { success: false; error: string; broadcast?: undefined };
     try {
@@ -292,6 +362,7 @@ class ContinuousJourneyService {
         templateName: node.data?.waTemplateName || null,
         name:         `gtm journey ${journeyId} ${nodeId} (${sendable.length})`,
         sendTime:     new Date(Date.now() + 60 * 1000),
+        carousel,
       });
     } catch (err) { result = { success: false, error: (err as Error).message }; }
     // Failed broadcast → give the reserved cap slots back (failures don't consume quota).

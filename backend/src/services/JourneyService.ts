@@ -7,6 +7,7 @@ import { enqueueBatch, queueCounts, removeJourneyJobs } from './queue/index.js';
 import CustomSegmentService from './CustomSegmentService.js';
 import GtmJourneyService from './GtmJourneyService.js';
 import ChatHeadV1Service from './ChatHeadV1Service.js';
+import { isSingleSend, planWaSend, planWaSingle, waCarouselEnabled } from './waSendPlan.js';
 import { buildWaVars, withWaUtm, RCS_DATA_KEYS } from '../utils/placeholderResolver.js';
 import { del as cacheDel } from '../config/cache.js';
 import { getAffinityVarsMany } from './affinityVars.js';
@@ -2044,6 +2045,14 @@ class JourneyService {
           // template renders its own approved copy; anything else (incl. null, the default
           // every existing node carries) keeps the full resolved variable set.
           waDataMode:        typeof currentNode.data?.waDataMode === 'string' ? currentNode.data.waDataMode : null,
+          // Carousel: the format the editor saw and any per-card overrides. The .data shape
+          // itself is decided at send time from templates/get (waSendPlan) — these are only a
+          // fallback / the user's overrides.
+          waTemplateFormat:  typeof currentNode.data?.waTemplateFormat === 'string' ? currentNode.data.waTemplateFormat : null,
+          waCards:           Array.isArray(currentNode.data?.waCards) ? currentNode.data.waCards : null,
+          // 'single' → one ChatHead single-send per contact via the journey-wa worker (when
+          // WA_JOURNEY_SINGLE_SEND is on); anything else → the bulk broadcast below.
+          waSendMode:        typeof currentNode.data?.waSendMode === 'string' ? currentNode.data.waSendMode : null,
           // RCS (Gupshup RBM) node config — templateCode + resolved per-recipient params.
           // Present only on rcs nodes; used by processRCS to fire GupshupService.sendRCS.
           rcsTemplateCode:   currentNode.data?.rcsTemplateCode ?? null,
@@ -2256,12 +2265,31 @@ class JourneyService {
       // channel+template), NOT one per recipient. Each broadcast is an independent unit;
       // entries are advanced directly after. Email/SMS keep the per-message BullMQ path.
       if (channel === 'whatsapp') {
+        // Send type 'single' (WA_JOURNEY_SINGLE_SEND): those entries go to the journey-wa
+        // worker — one ChatHead single-send per contact, with its own unsubscribe / cap / retry.
+        const singles = jobs.filter(j => isSingleSend(j.data.waSendMode));
+        for (let i = 0; i < singles.length; i += BATCH_SIZE) {
+          const slice = singles.slice(i, i + BATCH_SIZE);
+          try {
+            await enqueueBatch('whatsapp', slice);
+            enqueued += slice.length;
+          } catch (err) {
+            console.error(`[Journey ${journeyId}] enqueueBatch(whatsapp single) failed: ${(err as Error).message}`);
+            await db.query(
+              `UPDATE journey_entries SET last_run_id = NULL, last_enqueued_at = NULL
+                 WHERE entry_id = ANY($1::bigint[]) AND last_run_id = $2`,
+              [slice.map(j => j.data.entryId), runId]
+            ).catch(() => {});
+          }
+        }
+        const broadcastJobs = singles.length ? jobs.filter(j => !isSingleSend(j.data.waSendMode)) : jobs;
+        if (!broadcastJobs.length) { enqueueByChannel[channel] = []; continue; }
         try {
-          await this._sendWhatsAppBatch(journeyId, jobs, edges, nodeMap);
-          enqueued += jobs.length;
+          await this._sendWhatsAppBatch(journeyId, broadcastJobs, edges, nodeMap);
+          enqueued += broadcastJobs.length;
         } catch (err) {
           console.error(`[Journey ${journeyId}] WhatsApp batch failed: ${(err as Error).message}`);
-          const entryIds = jobs.map(j => j.data.entryId);
+          const entryIds = broadcastJobs.map(j => j.data.entryId);
           await db.query(
             `UPDATE journey_entries SET last_run_id = NULL, last_enqueued_at = NULL
                WHERE entry_id = ANY($1::bigint[]) AND last_run_id = $2`,
@@ -2593,12 +2621,39 @@ class JourneyService {
         continue;
       }
 
+      // Standard vs carousel .data — from ChatHead's templates/get (WA_JOURNEY_CAROUSEL).
+      const plan = await planWaSend({ templateId: waTemplateId, savedFormat: list[0].waTemplateFormat, cards: list[0].waCards });
+      if (plan.kind === 'retry') {
+        // Nothing sent: clear the enqueue stamp so the next engine pass picks these up again.
+        console.warn(`[Journey ${journeyId}] WhatsApp node=${nodeId} template=${waTemplateId}: ${plan.error} — will retry next pass`);
+        await db.query(
+          `UPDATE journey_entries SET last_run_id = NULL, last_enqueued_at = NULL WHERE entry_id = ANY($1::bigint[])`,
+          [list.map(d => d.entryId)]
+        ).catch(() => {});
+        continue;
+      }
+      if (plan.kind === 'blocked') {
+        const { kind: _k, ...why } = plan;
+        console.warn(`[Journey ${journeyId}] WhatsApp node=${nodeId} template=${waTemplateId} blocked: ${JSON.stringify(why)}`);
+        for (const d of list) {
+          await db.query(
+            `INSERT INTO journey_events (entry_id, node_id, event_type, channel, details)
+             VALUES ($1,$2,'action_blocked','whatsapp',$3)`,
+            [d.entryId, nodeId, JSON.stringify({ ...why, templateId: waTemplateId })]
+          ).catch(() => {});
+          await this._advanceEntry(d.entryId, nodeId, edges, nodeMap, d.track).catch(() => {});
+        }
+        continue;
+      }
+      const carousel = plan.kind === 'carousel' ? plan.carousel : null;
+
       for (let i = 0; i < list.length; i += CHUNK) {
         const chunk = list.slice(i, i + CHUNK);
         // Every job in a group shares one node, so the node's data mode is the same for all.
         // 'without_values' → each record is id/d/name/img only; the affinity lookup and the
-        // resolver are both skipped because nothing would consume their output.
-        const bareData = chunk[0].waDataMode === 'without_values';
+        // resolver are both skipped because nothing would consume their output. A carousel
+        // row only carries the template's own vars, so with none there is nothing to resolve.
+        const bareData = carousel ? carousel.vars.length === 0 : chunk[0].waDataMode === 'without_values';
         // product_affinity_* / service_affinity_* for the whole chunk — one query.
         const affMap = bareData ? new Map<string, never>() : await getAffinityVarsMany(chunk.map(d => d.customerId));
         const contacts = chunk
@@ -2620,6 +2675,7 @@ class JourneyService {
             templateName: chunk[0].waTemplateName || null,
             name:         `journey ${journeyId} ${nodeId} (${contacts.length})`,
             sendTime:     new Date(Date.now() + 60 * 1000),
+            carousel,
           });
         } catch (err) {
           result = { success: false, error: (err as Error).message };
@@ -3229,6 +3285,32 @@ class JourneyService {
 
     const nodes = journey.nodes || [];
     if (nodes.length === 0) throw userError('Journey has no nodes — add at least one node before starting');
+
+    // ── Carousel WhatsApp nodes: every card needs an image and every dynamic button a URL,
+    //    or WhatsApp rejects the broadcast. Checked against templates/get (WA_JOURNEY_CAROUSEL);
+    //    a ChatHead outage doesn't stop the start — the send path retries it. ──
+    // ── Single-send WhatsApp nodes: the channel must have ChatHead's single-send endpoint. ──
+    for (const n of nodes as JourneyFlowNode[]) {
+      if (n.type !== 'action' || String(n.data?.channel || '').toLowerCase() !== 'whatsapp' || !n.data?.waTemplateId) continue;
+      if (!isSingleSend(n.data.waSendMode)) continue;
+      const plan = await planWaSingle({ templateId: n.data.waTemplateId, channelId: n.data.waChannelId });
+      if (plan.kind !== 'blocked') continue;
+      const why = plan.reason === 'single_send_unsupported_channel'
+        ? `single send isn't available on channel ${plan.channelId || '(none)'} — use Broadcast`
+        : 'single send can\'t fill a carousel card\'s dynamic link — use Broadcast';
+      throw userError(`WhatsApp node "${n.data.label || n.id}": ${why}.`);
+    }
+
+    if (waCarouselEnabled()) {
+      for (const n of nodes as JourneyFlowNode[]) {
+        if (n.type !== 'action' || String(n.data?.channel || '').toLowerCase() !== 'whatsapp' || !n.data?.waTemplateId) continue;
+        const plan = await planWaSend({ templateId: n.data.waTemplateId, savedFormat: n.data.waTemplateFormat, cards: n.data.waCards });
+        if (plan.kind !== 'blocked') continue;
+        const where = `card ${plan.card + 1}${plan.button != null ? `, button ${plan.button + 1}` : ''}`;
+        const what  = plan.reason === 'carousel_url_missing' ? 'needs a link for its dynamic button' : 'has no image URL';
+        throw userError(`WhatsApp node "${n.data.label || n.id}": carousel ${where} ${what}. Set it in the node before starting.`);
+      }
+    }
 
     // ── Validate scheduled_start_at hasn't passed (skip when called from auto-start cron) ──
     if (!skipScheduleValidation && !manual && journey.scheduled_start_at && new Date(journey.scheduled_start_at) < new Date()) {

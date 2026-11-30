@@ -5,6 +5,18 @@ export type TplId = string | number | null;
 /** What each recipient's ChatHead .data record carries (fixed journeys only). */
 export type WaDataMode = 'with_values' | 'without_values';
 
+/** How a WhatsApp node sends: one ChatHead broadcast per batch (default), or one single-send per contact. */
+export type WaSendMode = 'broadcast' | 'single';
+
+/**
+ * One carousel card's overrides on a WhatsApp node (index = card). Empty → the card's own
+ * image from ChatHead's templates/get. `urls` maps button index → url_dynamic path.
+ */
+export interface WaCardOverride {
+  media?: string | null;
+  urls?: Record<string, string | null> | null;
+}
+
 export interface NodeForm {
   type: string;
   channel: string;
@@ -26,6 +38,12 @@ export interface NodeForm {
   waTemplateName: string | null;
   /** WhatsApp .data record contents (fixed journeys): 'with_values' | 'without_values'. Absent on older nodes. */
   waDataMode?: WaDataMode | null;
+  /** 'carousel' | 'standard' — the template's format when it was picked. The sender re-checks it with ChatHead. */
+  waTemplateFormat?: string | null;
+  /** Carousel per-card overrides (index = card). */
+  waCards?: (WaCardOverride | null)[] | null;
+  /** 'broadcast' (default, also when absent) | 'single'. */
+  waSendMode?: WaSendMode | null;
   rcsTemplateCode: string | null;
   rcsTemplateName: string | null;
   rcsTemplateType: string | null;
@@ -54,6 +72,9 @@ export interface JourneyNodeData {
   waTemplateId?: TplId;
   waTemplateName?: string | null;
   waDataMode?: WaDataMode | null;
+  waTemplateFormat?: string | null;
+  waCards?: (WaCardOverride | null)[] | null;
+  waSendMode?: WaSendMode | null;
   templateName?: string;
   rcsTemplateCode?: string | null;
   rcsTemplateName?: string | null;

@@ -6,12 +6,15 @@
  * instead of fetching every channel's templates up front.
  *
  * value:    { waChannelId, waTemplateId }
- * onChange: ({ waChannelId, waChannelName, waTemplateId, waTemplateName }) => void
+ * onChange: ({ waChannelId, waChannelName, waTemplateId, waTemplateName, waTemplateFormat }) => void
+ *
+ * waTemplateFormat is ChatHead's `formate` from templates/list ('carousel', 'media_image', …),
+ * mapped to 'carousel' | 'standard'. Carousel templates are labelled in the dropdown.
  */
 import { useState, useEffect } from 'react';
 import { getWhatsAppChannels, getWhatsAppTemplates } from '@/lib/api';
 
-interface WaOption { id: string | number; name?: string }
+interface WaOption { id: string | number; name?: string; formate?: string }
 interface WaListResponse { data?: WaOption[] }
 interface WaPickerValue { waChannelId?: string | number | null; waTemplateId?: string | number | null }
 interface WaPickerChange {
@@ -19,6 +22,7 @@ interface WaPickerChange {
   waChannelName: string | null;
   waTemplateId: string | null;
   waTemplateName: string | null;
+  waTemplateFormat: 'carousel' | 'standard' | null;
 }
 interface WhatsAppTemplatePickerProps {
   value?: WaPickerValue | null;
@@ -61,12 +65,15 @@ export default function WhatsAppTemplatePicker({ value, onChange }: WhatsAppTemp
 
   const pickChannel = (id: string) => {
     const ch = channels.find(c => String(c.id) === String(id));
-    onChange?.({ waChannelId: id || null, waChannelName: ch?.name || null, waTemplateId: null, waTemplateName: null });
+    onChange?.({ waChannelId: id || null, waChannelName: ch?.name || null, waTemplateId: null, waTemplateName: null, waTemplateFormat: null });
   };
   const pickTemplate = (id: string) => {
     const t  = templates.find(x => String(x.id) === String(id));
     const ch = channels.find(c => String(c.id) === String(channelId));
-    onChange?.({ waChannelId: channelId || null, waChannelName: ch?.name || null, waTemplateId: id || null, waTemplateName: t?.name || null });
+    onChange?.({
+      waChannelId: channelId || null, waChannelName: ch?.name || null, waTemplateId: id || null, waTemplateName: t?.name || null,
+      waTemplateFormat: !t ? null : t.formate === 'carousel' ? 'carousel' : 'standard',
+    });
   };
 
   return (
@@ -82,7 +89,7 @@ export default function WhatsAppTemplatePicker({ value, onChange }: WhatsAppTemp
         <label style={{ fontSize: 11, fontWeight: 700, color: 'var(--text-tertiary)', letterSpacing: '0.06em', display: 'block', marginBottom: 6, textTransform: 'uppercase' }}>WhatsApp Template</label>
         <select value={templateId} onChange={e => pickTemplate(e.target.value)} disabled={!channelId || loadingTpl} style={ctrl}>
           <option value="">{!channelId ? 'Pick a channel first' : loadingTpl ? 'Loading templates…' : 'Select template'}</option>
-          {templates.map(t => <option key={t.id} value={t.id}>{t.name}</option>)}
+          {templates.map(t => <option key={t.id} value={t.id}>{t.formate === 'carousel' ? `${t.name} (carousel)` : t.name}</option>)}
         </select>
         {channelId && !loadingTpl && templates.length === 0 && (
           <div style={{ fontSize: 11, color: 'var(--text-tertiary)', marginTop: 4 }}>No templates for this channel</div>

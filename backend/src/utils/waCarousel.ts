@@ -10,6 +10,9 @@
 import type {
   ChatheadCarouselCardPayload, ChatheadTemplateBody, ChatheadTemplateButton,
 } from '../types/routesChathead.js';
+import type {
+  CarouselSpec, WaCardOverride, WaTemplateCard, WaTemplateCardButton, WaTemplateDetails,
+} from '../types/servicesChatHead.js';
 
 export const CARD_HEADER_FORMATS: (string | undefined)[] = ['image', 'video'];
 export const CARD_BTN_TYPES: (string | undefined)[]      = ['quick_reply', 'call_to_action', 'url_dynamic'];
@@ -87,4 +90,96 @@ export function buildCarouselCards(b: ChatheadTemplateBody, tidy: (s: string) =>
     out.push(card);
   }
   return { cards: out };
+}
+
+// ── Journey sends: templates/get → .data spec ─────────────────────────────────────────────
+// A journey WhatsApp node only stores the template id (plus optional per-card overrides).
+// At send time the template itself is read from ChatHead's templates/get, so the .data shape
+// always follows what ChatHead says the template is — never a value saved on the node.
+
+const str = (v: unknown): string => (v == null ? '' : String(v).trim());
+
+/** A public http(s) link. A Meta upload handle ("4:cGhw…:e:…") is not one. */
+export const isHttpUrl = (v: unknown): boolean => /^https?:\/\/\S+$/i.test(str(v));
+
+/**
+ * A url_dynamic button's value already starts with the site (e.g. https://www.raynatours.com/{{1}}),
+ * so the row carries the path only — same rule as `0_url` on standard templates.
+ */
+export const relativeUrl = (v: unknown): string => str(v).replace(/^https?:\/\/[^/]+\/?/i, '');
+
+/** ChatHead `vars` entries come back as plain names or as { name } objects. */
+function varName(v: unknown): string {
+  if (v && typeof v === 'object') return str((v as { name?: unknown }).name);
+  return str(v);
+}
+
+/** Normalise the `data` object of account/templates/get. */
+/** One button as templates/get returns it (top level or on a card). */
+function normalizeButton(b: Record<string, unknown>, j: number): WaTemplateCardButton {
+  return {
+    index:   j,
+    type:    str(b.type),
+    subType: str(b.sub_type),
+    text:    str(b.text || b.title),
+    value:   str(b.value),
+    dynamic: str(b.type) === 'url_dynamic',
+  };
+}
+
+export function normalizeTemplateDetails(data: Record<string, unknown>): WaTemplateDetails {
+  const cards = (Array.isArray(data.cards) ? data.cards : []) as Record<string, unknown>[];
+  const topButtons = (Array.isArray(data.button) ? data.button : []) as Record<string, unknown>[];
+  return {
+    id:         Number(data.id),
+    name:       str(data.template_code || data.name),
+    channel:    data.channel == null ? null : Number(data.channel),
+    formate:    str(data.formate).toLowerCase(),
+    metaStatus: data.meta_status == null ? null : str(data.meta_status),
+    vars:       (Array.isArray(data.vars) ? data.vars : []).map(varName).filter(Boolean),
+    buttons:    topButtons.map(normalizeButton),
+    cards: cards.map((c, i): WaTemplateCard => {
+      const media = str(c.media_link) || null;
+      const buttons = (Array.isArray(c.button) ? c.button : []) as Record<string, unknown>[];
+      return {
+        index:       i,
+        headerFormat: str(c.header_format) || 'image',
+        media,
+        mediaIsUrl:  isHttpUrl(media),
+        body:        str(c.body),
+        buttons: buttons.map(normalizeButton),
+      };
+    }),
+  };
+}
+
+export type CarouselResolveError = { reason: 'carousel_media_missing' | 'carousel_url_missing'; card: number; button?: number };
+
+/**
+ * Card image + dynamic button URLs for every card.
+ *   image: node override (http link) → the template's media_link (when it is a link)
+ *   url:   node override for each url_dynamic button (stored as a path)
+ * A card with no usable image, or a dynamic button with no suffix, is an error: WhatsApp would
+ * reject the whole broadcast, so the caller blocks instead of sending.
+ */
+export function resolveCarousel(
+  details: WaTemplateDetails,
+  overrides: (WaCardOverride | null | undefined)[] | null | undefined,
+): { spec: CarouselSpec; error?: undefined } | { error: CarouselResolveError } {
+  const ov = Array.isArray(overrides) ? overrides : [];
+  const cards: CarouselSpec['cards'] = [];
+  for (const card of details.cards) {
+    const o = ov[card.index] || {};
+    const media = isHttpUrl(o.media) ? str(o.media) : (card.mediaIsUrl ? str(card.media) : '');
+    if (!media) return { error: { reason: 'carousel_media_missing', card: card.index } };
+    const urls: (string | null)[] = [];
+    for (const b of card.buttons) {
+      if (!b.dynamic) { urls.push(null); continue; }
+      const suffix = relativeUrl(o.urls?.[String(b.index)]);
+      if (!suffix) return { error: { reason: 'carousel_url_missing', card: card.index, button: b.index } };
+      urls.push(suffix);
+    }
+    cards.push({ media, urls });
+  }
+  return { spec: { cards, vars: details.vars } };
 }

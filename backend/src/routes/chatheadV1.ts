@@ -129,6 +129,20 @@ router.get('/templates/all', async (req: QueryRequest, res: Response) => {
   }
 });
 
+// GET /api/v3/chathead/templates/:id/details — account/templates/get, normalised: format,
+// body vars and (carousel) every card's image / body / buttons. The journey editor uses it
+// to show a carousel's cards; mediaIsUrl=false means ChatHead only has a Meta upload handle
+// for that card, so the node needs its own image URL.
+router.get('/templates/:id/details', async (req, res) => {
+  const id = String(req.params.id || '');
+  if (!/^\d+$/.test(id)) return res.status(400).json({ success: false, error: 'template id must be numeric' });
+  try {
+    res.json({ success: true, data: await ChatHeadV1Service.fetchTemplateDetails(id) });
+  } catch (err) {
+    res.status(502).json({ success: false, error: (err as Error).message });
+  }
+});
+
 // GET /api/v3/chathead/templates/:id/preview — full rendered template HTML
 // (header image + body + footer). Uses the account/template_content/show endpoint,
 // which returns the real content — the services/templates/content endpoint returns
