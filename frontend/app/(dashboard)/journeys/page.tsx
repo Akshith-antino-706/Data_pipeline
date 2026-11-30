@@ -2559,14 +2559,15 @@ export default function Journeys() {
                                       )}
 
                                       {/* Primary stats — SENT | PENDING | OPENED | CLICKED */}
-                                      {/* OPENED and CLICKED shimmer individually while analytics loads */}
+                                      {/* OPENED and CLICKED shimmer only while the delivery report (campaign-analytics, their source) loads —
+                                          not the slow full analytics call, which can take 20 s+ on a big journey and never feeds them */}
                                       <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr 1fr', gap: 8, marginBottom: 8 }}>
                                         {[
                                           { label: 'SENT',    value: sent,          color: sent > 0 ? 'var(--green)' : 'var(--text-muted)', sub: null,                              shimmer: false },
                                           { label: 'PENDING', value: qWaiting || 0, color: qWaiting > 0 ? '#f59e0b' : 'var(--text-muted)', sub: null,                              shimmer: false },
-                                          { label: 'OPENED',  value: read,          color: read > 0 ? '#3b82f6' : 'var(--text-muted)',    sub: openRate  ? `${openRate}%`  : null, shimmer: nodeAnalyticsLoading,
+                                          { label: 'OPENED',  value: read,          color: read > 0 ? '#3b82f6' : 'var(--text-muted)',    sub: openRate  ? `${openRate}%`  : null, shimmer: deliveryLoading,
                                             extra: (humanRead != null ? [{ label: 'Human', value: humanRead, color: '#3b82f6' }] : []) },
-                                          { label: 'CLICKED', value: clicked,       color: clicked > 0 ? '#8b5cf6' : 'var(--text-muted)', sub: clickRate ? `${clickRate}%` : null, shimmer: nodeAnalyticsLoading,
+                                          { label: 'CLICKED', value: clicked,       color: clicked > 0 ? '#8b5cf6' : 'var(--text-muted)', sub: clickRate ? `${clickRate}%` : null, shimmer: deliveryLoading,
                                             extra: [
                                               ...(humanClick  != null ? [{ label: 'Human',  value: humanClick,  color: '#8b5cf6' }] : []),
                                               ...(landedClick != null ? [{ label: 'Landed', value: landedClick, color: '#22c55e' }] : []),

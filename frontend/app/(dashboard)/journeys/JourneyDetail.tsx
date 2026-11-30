@@ -869,6 +869,7 @@ export function JourneyDetailOverview(p: JourneyDetailOverviewProps) {
             done={nodeStats(selected.id)?.completed ?? null}
             sent={p.sentByNode[selected.id]}
             opened={p.openedByNode[selected.id]}
+            clicked={p.clickedByNode[selected.id]}
             notSent={p.notSent?.byNode[selected.id] ?? null}
             previewLoading={p.previewLoading}
             onPreview={() => p.onPreviewNode(selected)}
@@ -940,6 +941,7 @@ interface StepPanelProps {
   done: number | null;
   sent?: number;
   opened?: number;
+  clicked?: number;
   /** People this step could not send to, by reason (null until loaded / none). */
   notSent?: JourneyNotSent['byNode'][string] | null;
   previewLoading: boolean;
@@ -948,7 +950,7 @@ interface StepPanelProps {
   onRetry?: () => void;
 }
 
-function StepPanel({ node, sentence, tl, status, ranking, tpl, blocked, here, done, sent, opened, notSent, previewLoading, onPreview, onRetry }: StepPanelProps) {
+function StepPanel({ node, sentence, tl, status, ranking, tpl, blocked, here, done, sent, opened, clicked, notSent, previewLoading, onPreview, onRetry }: StepPanelProps) {
   const rows: [string, string][] = [];
   rows.push(['What it does', sentence]);
   if (node.data?.channel) rows.push(['Sent by', channelLabel(node.data.channel)]);
@@ -965,6 +967,8 @@ function StepPanel({ node, sentence, tl, status, ranking, tpl, blocked, here, do
   if (node.type === 'action' && sent !== undefined) rows.push(['Messages sent', fmtNum(sent)]);
   const openPct = node.type === 'action' && sent !== undefined && sent > 0 && opened !== undefined ? pctOf(opened, sent) : null;
   if (openPct !== null) rows.push(['Opened', `${fmtNum(opened)} (${openPct}%)`]);
+  const clickPct = node.type === 'action' && sent !== undefined && sent > 0 && clicked !== undefined ? pctOf(clicked, sent) : null;
+  if (clickPct !== null) rows.push(['Clicked', `${fmtNum(clicked)} (${clickPct}%)`]);
   if (node.type === 'action' && notSent && notSent.total > 0) rows.push(['Not sent', `${fmtNum(notSent.total)} — ${reasonSummary(notSent.byReason)}`]);
   const fired = humanDateTime(tl?.triggeredAt);
   const next = humanDateTime(tl?.nextFireAt || tl?.predictedAt);
