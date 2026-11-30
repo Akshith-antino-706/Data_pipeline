@@ -636,6 +636,8 @@ export const getWhatsAppTemplates = (channel: string) => request(`/api/v3/chathe
 export const getWhatsAppTemplatesAll = (channel: string, { refresh = false }: { refresh?: boolean } = {}) =>
   request(`/api/v3/chathead/templates/all?channel=${encodeURIComponent(channel)}${refresh ? '&refresh=1' : ''}`);
 export const previewWhatsAppTemplate = (id: Id) => request(`/api/v3/chathead/templates/${encodeURIComponent(id)}/preview`);
+// templates/get, normalised: format, vars and (carousel) each card's image / body / buttons
+export const getWhatsAppTemplateDetails = (id: Id) => request(`/api/v3/chathead/templates/${encodeURIComponent(id)}/details`);
 // ── SMS (Gupshup) test send ──
 export const getSmsConfig    = () => request('/api/v3/gupshup/sms/config');
 export const getSmsTemplates = () => request('/api/v3/gupshup/sms/templates');

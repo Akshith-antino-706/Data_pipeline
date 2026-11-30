@@ -3,6 +3,7 @@
  */
 import type { JourneyEdge, JourneyNode } from './queueJobs.js';
 import type { PlaceholderPayload, PlaceholderValues } from './utilsPlaceholder.js';
+import type { WaCardOverride } from './servicesChatHead.js';
 
 /** Journey ids arrive as numbers (pg int) or strings (route params). */
 export type JourneyId = string | number;
@@ -22,6 +23,12 @@ export interface JourneyNodeData {
   waChannelName?: string | null;
   waTemplateId?: string;
   waTemplateName?: string | null;
+  /** 'carousel' | 'standard' — what the editor saw when the template was picked (templates/list formate). */
+  waTemplateFormat?: string | null;
+  /** Carousel per-card overrides (index = card): image URL and url_dynamic suffixes. Empty → the template's own. */
+  waCards?: (WaCardOverride | null)[] | null;
+  /** 'broadcast' (default, also when absent) | 'single' — one ChatHead single-send per contact (WA_JOURNEY_SINGLE_SEND). */
+  waSendMode?: string | null;
   templateVariables?: PlaceholderPayload;
   waitDays?: number;
   sendHour?: number | string | null;
@@ -151,6 +158,12 @@ export interface JourneyActionJobData {
   waTemplateName: string | null;
   /** WhatsApp .data record contents (fixed journeys): 'without_values' → id/d/name/img only; null → full set. */
   waDataMode: string | null;
+  /** 'carousel' | 'standard' — what the editor saw when the template was picked (templates/list formate). */
+  waTemplateFormat: string | null;
+  /** Carousel per-card overrides (index = card): image URL and url_dynamic suffixes. Empty → the template's own. */
+  waCards: (WaCardOverride | null)[] | null;
+  /** 'broadcast' (default, also when absent) | 'single' — one ChatHead single-send per contact (WA_JOURNEY_SINGLE_SEND). */
+  waSendMode: string | null;
   rcsTemplateCode: string | null;
   rcsTemplateName: string | null;
   rcsCustomParams: PlaceholderValues | null;

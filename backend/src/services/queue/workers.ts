@@ -31,6 +31,8 @@ import db from '../../config/database.js';
 import EmailRenderer from '../EmailRenderer.js';
 import GupshupService from '../GupshupService.js';
 import ChatHeadV1Service from '../ChatHeadV1Service.js';
+import { isSingleSend, planWaSend, planWaSingle, singleSendParams } from '../waSendPlan.js';
+import type { WaSendPlan, WaSinglePlan } from '../waSendPlan.js';
 import { buildWaVars, withWaUtm, RCS_DATA_KEYS } from '../../utils/placeholderResolver.js';
 import { getAffinityVars, usesAffinity, fillAffinityVars } from '../affinityVars.js';
 import { ChatheadEmailChannel } from '../channels/ChatheadEmailChannel.js';
@@ -654,6 +656,18 @@ async function processWA(job: Job<JourneySendJobData>): Promise<void> {
   const d = job.data;
   if (!d.phone) return _logAndAdvance(d, 'action_blocked', { reason: 'no_phone' }, false);
 
+  // Single send: same stale-job guard as email — a job for an entry that already moved past
+  // this node (duplicate job, earlier attempt) must not message the contact again.
+  if (d.waChannelId && d.waTemplateId && isSingleSend(d.waSendMode)) {
+    const { rows: [entryRow] } = await (db as Pool).query<EntryStateRow>(
+      'SELECT current_node_id, status FROM journey_entries WHERE entry_id = $1', [d.entryId]
+    );
+    if (!entryRow || entryRow.current_node_id !== d.nodeId || entryRow.status !== 'active') {
+      console.log(`[Worker:wa] STALE JOB — entry=${d.entryId} is at node=${entryRow?.current_node_id} (expected ${d.nodeId}), skipping single send`);
+      return;
+    }
+  }
+
   if (_isDayCrossed(d)) {
     console.log(`[Worker:wa] DAY CROSSED — job enqueued ${d.enqueuedDubaiDate}, skipping send for entry=${d.entryId} node=${d.nodeId}`);
     return _logAndAdvance(d, 'action_blocked', { reason: 'day_crossed', enqueuedDate: d.enqueuedDubaiDate }, false);
@@ -667,6 +681,37 @@ async function processWA(job: Job<JourneySendJobData>): Promise<void> {
     return _logAndAdvance(d, 'action_blocked', { reason: 'unsubscribed' }, false);
   }
 
+  // Send type 'single' (WA_JOURNEY_SINGLE_SEND): one ChatHead single-send call for this contact
+  // instead of a one-row broadcast. Planned before the frequency cap, like the carousel plan,
+  // so a retry or a block never holds a cap slot.
+  const _single = !!(d.waChannelId && d.waTemplateId) && isSingleSend(d.waSendMode);
+  const _singlePlan: WaSinglePlan | null = _single
+    ? await planWaSingle({ templateId: d.waTemplateId as string, channelId: d.waChannelId })
+    : null;
+  if (_singlePlan?.kind === 'retry') throw new Error(`whatsapp template lookup failed: ${_singlePlan.error}`);
+  if (_singlePlan?.kind === 'blocked') {
+    const { kind: _k, ...why } = _singlePlan;
+    console.log(`[Worker:wa] SINGLE SEND BLOCKED entry=${d.entryId} template=${d.waTemplateId}: ${JSON.stringify(why)}`);
+    return _logAndAdvance(d, 'action_blocked', { ...why, templateId: d.waTemplateId }, false);
+  }
+
+  // Standard vs carousel .data — from ChatHead's templates/get (WA_JOURNEY_CAROUSEL). Decided
+  // before the frequency cap so a retry or a block never holds a cap slot. A single send has
+  // no .data file, so it skips this.
+  const _waPlan: WaSendPlan = d.waChannelId && d.waTemplateId && !_single
+    ? await planWaSend({ templateId: d.waTemplateId, savedFormat: d.waTemplateFormat, cards: d.waCards })
+    : { kind: 'standard' };
+  if (_waPlan.kind === 'retry') {
+    // Throw → BullMQ retries with backoff; nothing was sent and no cap slot is held.
+    throw new Error(`whatsapp template lookup failed: ${_waPlan.error}`);
+  }
+  if (_waPlan.kind === 'blocked') {
+    const { kind: _k, ...why } = _waPlan;
+    console.log(`[Worker:wa] CAROUSEL BLOCKED entry=${d.entryId} template=${d.waTemplateId}: ${JSON.stringify(why)}`);
+    return _logAndAdvance(d, 'action_blocked', { ...why, templateId: d.waTemplateId }, false);
+  }
+  const _waCarousel = _waPlan.kind === 'carousel' ? _waPlan.carousel : null;
+
   // WhatsApp frequency cap — same rule as email (default 3 / 24h per recipient).
   const _waCap = await reserveWaSend({ unifiedId: d.customerId, email: d.email, phone: d.phone });
   if (!_waCap.allowed) {
@@ -677,7 +722,25 @@ async function processWA(job: Job<JourneySendJobData>): Promise<void> {
   let approvalBlocked = false;
   let sendResult: ChannelSendResult;
   try {
-    if (d.waChannelId && d.waTemplateId) {
+    if (_singlePlan?.kind === 'single') {
+      // ── ChatHead single send ── template_vars[] in the template's own order, resolved by name
+      // from the same values a .data row would carry; a url_dynamic button gets its path.
+      const affinity = _singlePlan.varNames.length ? await getAffinityVars(d.customerId) as PlaceholderAffinity : null;
+      const vars = withWaUtm(buildWaVars({ contact: { id: d.customerId, name: d.name, email: d.email, mobile: d.phone }, payload: d.templateVariables || {}, affinity }),
+                             { journeyId: d.journeyId, nodeId: d.nodeId, unifiedId: d.customerId });
+      const params = singleSendParams(_singlePlan, vars as Record<string, unknown>);
+      if (params.missing) {
+        // Nothing to retry — the values aren't there. Logged as blocked, not failed.
+        approvalBlocked = true;
+        sendResult = { success: false, error: `missing_template_vars:${params.missing.join(',')}`, blocked: true };
+      } else {
+        const r = await ChatHeadV1Service.sendSingle({
+          number: _singlePlan.number, phone: d.phone, templateCode: _singlePlan.templateCode,
+          templateVars: params.templateVars, buttonVars: params.buttonVars,
+        });
+        sendResult = { success: r.ok, provider: 'chathead-single', externalId: r.wamid ?? null, error: r.ok ? null : r.error };
+      }
+    } else if (d.waChannelId && d.waTemplateId) {
       // ── ChatHead send ── the node carries a ChatHead channel + template. We fire a
       // single-recipient broadcast so each entry stays an independent, retriable unit
       // (matches the email per-message model). Targets unified_contacts.mobile (d.phone).
@@ -687,7 +750,7 @@ async function processWA(job: Job<JourneySendJobData>): Promise<void> {
       // the template renders its own approved copy, so the affinity lookup and the resolver
       // are both skipped. Any other value, including the null every existing node carries,
       // keeps the full resolved variable set.
-      const bareData = d.waDataMode === 'without_values';
+      const bareData = _waCarousel ? _waCarousel.vars.length === 0 : d.waDataMode === 'without_values';
       const affinity = bareData ? null : await getAffinityVars(d.customerId) as PlaceholderAffinity;
       const r = await ChatHeadV1Service.sendBroadcast({
         contacts:     [{ phone: d.phone, name: d.name || '',
@@ -699,6 +762,7 @@ async function processWA(job: Job<JourneySendJobData>): Promise<void> {
         templateName: d.waTemplateName || null,
         name:         `journey ${d.journeyId} ${d.nodeId} ${d.phone}`,
         sendTime:     new Date(Date.now() + 60 * 1000),
+        carousel:     _waCarousel,
       } as Parameters<typeof ChatHeadV1Service.sendBroadcast>[0]);
       sendResult = {
         success:    !!r.success,
@@ -753,7 +817,9 @@ async function processWA(job: Job<JourneySendJobData>): Promise<void> {
     sendResult.success
   );
 
-  if (!sendResult.success && !sendResult.simulated && !approvalBlocked) {
+  // A failed single send is not retried: the entry has already advanced, and a timeout can
+  // still have delivered — a retry risks a second message. The failure is in whatsapp_send_log.
+  if (!sendResult.success && !sendResult.simulated && !approvalBlocked && !_single) {
     throw new Error(`gupshup wa send failed: ${sendResult.error || 'unknown'}`);
   }
 }

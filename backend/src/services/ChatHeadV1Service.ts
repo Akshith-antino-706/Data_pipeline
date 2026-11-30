@@ -12,11 +12,13 @@
  * .data file format (NDJSON, CRLF line endings):
  *   {"id":"1","d":"919019533772","name":"Akshith"}\r\n
  *   {"id":"2","d":"918412014471","name":"Malik"}\r\n
- * A carousel template carries one image per card instead of the header `img`:
- *   {"id":"1","d":"918412014471","name":"Malik","c1_media":"https://…","c2_media":"https://…"}\r\n
+ * A carousel template carries one image per card instead of the header `img`, numbered
+ * from 0, plus c{i}_{j}_url for each url_dynamic button j on card i:
+ *   {"id":"1","d":"918412014471","name":"Malik","c0_media":"https://…","c1_media":"https://…"}\r\n
  */
 import db from '../config/database.js';
-import type { BuildDataFileOptions, ChatHeadContact, ChatHeadDataFile, ChatHeadUploadResult, ChatHeadV1Response, CreateBroadcastArgs, CreateBroadcastResult, SendBroadcastArgs, SendBroadcastResult } from '../types/servicesChatHead.js';
+import type { BuildDataFileOptions, CarouselSpec, ChatHeadSingleSendArgs, ChatHeadSingleSendResult, ChatHeadContact, ChatHeadDataFile, ChatHeadUploadResult, ChatHeadV1Response, CreateBroadcastArgs, CreateBroadcastResult, SendBroadcastArgs, SendBroadcastResult, WaTemplateDetails } from '../types/servicesChatHead.js';
+import { isHttpUrl, normalizeTemplateDetails, relativeUrl } from '../utils/waCarousel.js';
 
 const BASE = 'https://ser1.chathead.io/apis/v1/services';
 const ACCOUNT_BASE = 'https://ser1.chathead.io/apis/v1/account';
@@ -28,8 +30,17 @@ const APP_KEY = process.env.CHATHEAD_APP_KEY || '732f0e1d575de309e168c0d945db9bc
 // a row without it renders the template's own header (when the template has one baked in) or
 // fails outright (when the template's header is an empty variable slot).
 const MEDIA_KEY = 'img';
-// Carousel card images: card N binds its header from `c{N}_media` (N starts at 1).
-const cardMediaKey = (n: number): string => `c${n}_media`;
+// Carousel card i binds its header from `c{i}_media` and its url_dynamic button j from
+// `c{i}_{j}_url` — both numbered from 0 (the shape ChatHead accepted in our carousel tests).
+const cardMediaKey = (i: number): string => `c${i}_media`;
+const cardUrlKey   = (i: number, j: number): string => `c${i}_${j}_url`;
+
+/** `cardMedia` (image list) is shorthand for a carousel whose buttons are all static. */
+function toCarouselSpec(carousel: CarouselSpec | null | undefined, cardMedia: string[] | null | undefined): CarouselSpec | null {
+  if (carousel && Array.isArray(carousel.cards) && carousel.cards.length) return carousel;
+  if (Array.isArray(cardMedia) && cardMedia.length) return { cards: cardMedia.map(media => ({ media, urls: [] })), vars: [] };
+  return null;
+}
 
 // Last-resort header image, used only when the row has none AND the template has none.
 // WhatsApp rejects a template whose header media is empty or unreachable.
@@ -42,6 +53,13 @@ const blank = (v: unknown): boolean => v == null || String(v).trim() === '';
 // so a short TTL keeps a bulk send to one lookup without pinning a stale image forever.
 const _mediaCache = new Map<string, { url: string | null; at: number }>();
 const MEDIA_TTL_MS = 10 * 60 * 1000;
+
+// templateId → templates/get result. Only successful lookups are cached, so a ChatHead
+// outage is retried on the next send instead of being remembered for 10 minutes.
+const _detailsCache = new Map<string, { details: WaTemplateDetails; at: number }>();
+
+// Single-send base; the channel's WhatsApp number is appended as the next path segment.
+const SINGLE_SEND_BASE = (process.env.WA_SINGLE_SEND_BASE || 'https://www.chathead.io/apis/send/').replace(/\/?$/, '/');
 
 // Upload contract (verified 2026-06-03 against the official Postman collection):
 //   • URL must end in /index.php — without it, the request 200s with empty body
@@ -95,6 +113,73 @@ export class ChatHeadV1Service {
     return url;
   }
 
+  // ── Template details (templates/get) ────────────────────────────────────
+
+  /**
+   * The template as ChatHead's account/templates/get returns it: format, body variables and,
+   * for a carousel, every card's image, body and buttons. Cached 10 min per template.
+   * Throws when ChatHead can't be reached or doesn't know the template — callers decide
+   * whether that means "retry later" or "fall back".
+   */
+  static async fetchTemplateDetails(templateId: number | string): Promise<WaTemplateDetails> {
+    const key = String(templateId);
+    const hit = _detailsCache.get(key);
+    if (hit && Date.now() - hit.at < MEDIA_TTL_MS) return hit.details;
+
+    const res = await fetch(`${BASE}/account/templates/get/?c=${CLIENT}&template_id=${encodeURIComponent(key)}`);
+    const raw = (await res.text()).replace(/^\uFEFF/, '');
+    // ChatHead's PHP can prepend deprecation notices — take the JSON object out of the body.
+    const start = raw.indexOf('{'), end = raw.lastIndexOf('}');
+    let j: { status?: string; msg?: string; data?: Record<string, unknown> } | null = null;
+    try { j = start >= 0 && end > start ? JSON.parse(raw.slice(start, end + 1)) : null; } catch { j = null; }
+    if (j?.status !== 'success' || !j.data) {
+      throw new Error(`templates/get ${key}: ${j?.msg || `unexpected response (HTTP ${res.status})`}`);
+    }
+    const details = normalizeTemplateDetails(j.data);
+    _detailsCache.set(key, { details, at: Date.now() });
+    return details;
+  }
+
+  // ── Single send (one recipient) ─────────────────────────────────────────
+
+  /**
+   * ChatHead's single-send endpoint — the same one the OTP path uses (giveaway/otpSend.ts):
+   *   GET https://www.chathead.io/apis/send/<channel number>/?destination&type=template
+   *       &template_name=<template_code>&template_vars[]=…&template_button_vars[]=…
+   * Quirks (verified on the OTP path): GET only (a POST returns an empty 200 and sends
+   * nothing), the channel is the number in the path, the reply is BOM-prefixed, and an empty
+   * 200 is a failure, not a success. Never throws.
+   */
+  static async sendSingle({ number, phone, templateCode, templateVars = [], buttonVars = [] }: ChatHeadSingleSendArgs): Promise<ChatHeadSingleSendResult> {
+    const dest = String(phone || '').replace(/\D/g, '');
+    if (dest.length < 10) return { ok: false, error: `invalid_phone:${dest.length}_digits` };
+    if (!number || !templateCode) return { ok: false, error: 'missing_number_or_template' };
+
+    const qs = new URLSearchParams();
+    qs.append('destination', dest);
+    qs.append('type', 'template');
+    qs.append('template_name', templateCode);
+    for (const v of templateVars) qs.append('template_vars[]', String(v));
+    for (const v of buttonVars) qs.append('template_button_vars[]', String(v));
+
+    try {
+      const res  = await fetch(`${SINGLE_SEND_BASE}${encodeURIComponent(number)}/?${qs.toString()}`, { signal: AbortSignal.timeout(15000) });
+      const body = (await res.text()).replace(/^\uFEFF/, '');
+      if (!body.trim()) return { ok: false, error: 'empty_response' };
+      const start = body.indexOf('{'), end = body.lastIndexOf('}');
+      let j: { status?: string; msg?: string; data?: { message_id?: string } } | null = null;
+      try { j = start >= 0 && end > start ? JSON.parse(body.slice(start, end + 1)) : null; } catch { j = null; }
+      if (!j) return { ok: false, error: `unparseable:${body.slice(0, 120)}` };
+      if (j.status === 'success') return { ok: true, wamid: j.data?.message_id || null };
+      return { ok: false, error: j.msg || 'send_failed' };
+    } catch (e) {
+      return { ok: false, error: `fetch_failed:${(e as Error).message}` };
+    }
+  }
+
+  /** Test hook — forget cached template lookups. */
+  static _clearTemplateCaches(): void { _detailsCache.clear(); _mediaCache.clear(); }
+
   // ── Step 1: build NDJSON + persist to data_files ────────────────────────
 
   /**
@@ -102,20 +187,21 @@ export class ChatHeadV1Service {
    *        `defaultMedia` fills `img` on any row that doesn't carry one — pass the
    *        template's own header image so a row missing it still renders the
    *        artwork the template was approved with, rather than nothing.
-   *        `cardMedia` marks a carousel: card N's image fills `c{N}_media` on any row
-   *        that doesn't carry one, and the single-header `img` is not added.
+   *        `carousel` (or the `cardMedia` image list) marks a carousel: card i's image fills
+   *        `c{i}_media`, each url_dynamic button fills `c{i}_{j}_url`, and the single-header
+   *        `img` is not added.
    */
   static async buildAndSaveDataFile(contacts: ChatHeadContact[], opts: string | BuildDataFileOptions | null = null): Promise<ChatHeadDataFile> {
     if (!Array.isArray(contacts) || !contacts.length) {
       throw new Error('buildAndSaveDataFile: contacts must be a non-empty array');
     }
-    const { filename = null, defaultMedia = null, cardMedia = null }: BuildDataFileOptions =
+    const { filename = null, defaultMedia = null, cardMedia = null, carousel = null }: BuildDataFileOptions =
       (typeof opts === 'string' || opts == null) ? { filename: opts } : opts;
 
     // Row image → template's own header image → global fallback. Only the last is
     // generic; the middle one keeps each template looking like itself.
     const fallbackMedia = !blank(defaultMedia) ? String(defaultMedia).trim() : WA_DEFAULT_IMG;
-    const cards = Array.isArray(cardMedia) && cardMedia.length ? cardMedia : null;
+    const spec = toCarouselSpec(carousel, cardMedia);
     let mediaFilled = 0;
     let cardMediaFilled = 0;
 
@@ -134,16 +220,22 @@ export class ChatHeadV1Service {
         d:    String(c.phone || '').replace(/[\s\-().]/g, '').replace(/^\+/, ''),
         name: (c.name && String(c.name).trim()) ? c.name : (vars.name || ''),
       };
-      if (cards) {
-        // Carousel rows use exactly the agreed shape — id, d, name, c1_media … cN_media —
-        // and nothing else (no img, no template variables). Every card's header is
-        // compulsory: a row that doesn't set a card's image gets the card's default.
+      if (spec) {
+        // Carousel rows carry only what the template binds: id, d, name, then per card
+        // c{i}_media and c{i}_{j}_url (url_dynamic buttons only), then the template's own body
+        // variables. No img / 0_url / resolver keys. A row's own value wins over the card's.
         const carouselRow: Record<string, unknown> & { id: string; d: string } = { id: row.id, d: row.d, name: row.name };
-        cards.forEach((url, k) => {
-          const key = cardMediaKey(k + 1);
-          if (!blank(vars[key])) { carouselRow[key] = String(vars[key]).trim(); return; }
-          if (!blank(url)) { carouselRow[key] = url; cardMediaFilled++; }
+        spec.cards.forEach((card, ci) => {
+          const mKey = cardMediaKey(ci);
+          if (isHttpUrl(vars[mKey])) carouselRow[mKey] = String(vars[mKey]).trim();
+          else if (!blank(card.media)) { carouselRow[mKey] = String(card.media).trim(); cardMediaFilled++; }
+          (card.urls || []).forEach((suffix, bj) => {
+            if (suffix == null) return;                        // static button — nothing to bind
+            const uKey = cardUrlKey(ci, bj);
+            carouselRow[uKey] = !blank(vars[uKey]) ? relativeUrl(vars[uKey]) : suffix;
+          });
         });
+        for (const v of spec.vars || []) if (!blank(vars[v])) carouselRow[v] = String(vars[v]).trim();
         return carouselRow;
       }
       // Header media is compulsory: WhatsApp rejects a media template whose header
@@ -154,6 +246,11 @@ export class ChatHeadV1Service {
       }
       return row;
     });
+    if (spec) {
+      // Every card's header is compulsory — WhatsApp rejects the broadcast otherwise.
+      const missing = spec.cards.findIndex((_, ci) => cleaned.some(r => !isHttpUrl(r[cardMediaKey(ci)])));
+      if (missing >= 0) throw new Error(`buildAndSaveDataFile: carousel card ${missing} has no image URL`);
+    }
     if (cleaned.some(r => !/^\d{10,15}$/.test(r.d))) {
       throw new Error('buildAndSaveDataFile: every contact needs a valid phone (10-15 digits, no +)');
     }
@@ -174,7 +271,7 @@ export class ChatHeadV1Service {
       console.log(`[chathead] data file ${row.filename}: filled ${MEDIA_KEY} on ${mediaFilled}/${cleaned.length} row(s) → ${fallbackMedia}`);
     }
     if (cardMediaFilled) {
-      console.log(`[chathead] data file ${row.filename}: carousel — filled ${cardMediaFilled} card image(s) across ${cleaned.length} row(s), ${cards?.length} card(s)`);
+      console.log(`[chathead] data file ${row.filename}: carousel — filled ${cardMediaFilled} card image(s) across ${cleaned.length} row(s), ${spec?.cards.length} card(s)`);
     }
     return { id: row.id, filename: row.filename, content, mediaFilled, cardMediaFilled };
   }
@@ -305,13 +402,11 @@ export class ChatHeadV1Service {
 
   static async sendBroadcast({
     contacts, filename, channelId, channelName, templateId, templateName,
-    name, sendTime, defaultMedia, cardMedia,
+    name, sendTime, defaultMedia, cardMedia, carousel,
   }: SendBroadcastArgs): Promise<SendBroadcastResult> {
-    // Carousel card images, when the caller has them: every row then gets c1_media … cN_media
-    // instead of a header image. Without them the template is sent exactly as before.
-    // (ChatHead's template preview carries no card images, so there is nothing to look up
-    // here the way fetchTemplateMedia does for the header image.)
-    const cards = Array.isArray(cardMedia) && cardMedia.length ? cardMedia : null;
+    // Carousel spec, when the caller has one: every row then gets c{i}_media (+ c{i}_{j}_url)
+    // instead of a header image. Without it the template is sent exactly as before.
+    const cards = toCarouselSpec(carousel, cardMedia);
 
     // Resolve the template's own header image once per send, so any contact whose
     // row has no `img` still goes out with the artwork the template was approved
@@ -321,7 +416,7 @@ export class ChatHeadV1Service {
       : await this.fetchTemplateMedia(templateId);
 
     const dataFile = await this.buildAndSaveDataFile(contacts, {
-      filename, defaultMedia: templateMedia, cardMedia: cards,
+      filename, defaultMedia: templateMedia, carousel: cards,
     });
     const upload   = await this.uploadDataFile(dataFile);
     if (!upload.ok || !upload.chatheadFilename) {

@@ -422,6 +422,34 @@ describe('JourneyService.processJourney', () => {
     expect(calls('SET current_node_id = $1')[0][1]?.[0]).toBe('cond');
     expect(calls('SET last_run_id = $1, last_enqueued_at = NOW()')[0][1]).toEqual(['run_1_d', [1]]);
   });
+  it('WhatsApp send type: single → journey-wa worker queue (flag on); broadcast or flag off → bulk broadcast', async () => {
+    const waNodes: JourneyFlowNode[] = [
+      { id: 'wa1', type: 'action', data: { channel: 'whatsapp', waChannelId: '191', waTemplateId: '1503', whatsappTemplateId: '1503', waSendMode: 'single' } },
+      { id: 'wa2', type: 'action', data: { channel: 'whatsapp', waChannelId: '191', waTemplateId: '1500', whatsappTemplateId: '1500' } },
+    ];
+    const entries = [
+      { entry_id: 1, customer_id: 100, current_node_id: 'wa1', phone: '971500000001' },
+      { entry_id: 2, customer_id: 101, current_node_id: 'wa2', phone: '971500000002' },
+    ];
+    const batch = vi.spyOn(JourneyService, '_sendWhatsAppBatch').mockResolvedValue(undefined);
+    vi.stubEnv('WA_JOURNEY_SINGLE_SEND', 'true');
+    try {
+      setup({ nodes: waNodes, edges: [] }, entries);
+      const r = await JourneyService.processJourney(1);
+      expect(r.enqueued).toBe(2);
+      const [ch, jobs] = m.enqueueBatch.mock.calls[0];
+      expect(ch).toBe('whatsapp');
+      expect(jobs.map(j => j.data.entryId)).toEqual([1]);
+      expect(jobs[0].data).toMatchObject({ waSendMode: 'single', waTemplateId: '1503' });
+      expect(batch.mock.calls[0][1].map(j => j.data.entryId)).toEqual([2]);
+    } finally { vi.unstubAllEnvs(); }
+
+    m.enqueueBatch.mockClear(); batch.mockClear();
+    setup({ nodes: waNodes, edges: [] }, entries);
+    await JourneyService.processJourney(1);
+    expect(m.enqueueBatch).not.toHaveBeenCalled();
+    expect(batch.mock.calls[0][1].map(j => j.data.entryId)).toEqual([1, 2]);
+  });
   it('JOURNEY_JOB_DEDUPE=true: jobId is entry × node × Dubai day, so a later pass cannot re-queue the same send', async () => {
     vi.stubEnv('JOURNEY_JOB_DEDUPE', 'true');
     try {

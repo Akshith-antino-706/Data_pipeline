@@ -6,8 +6,9 @@ import {
   ChevronUp, ChevronDown, Plus, Sparkles, type LucideIcon,
 } from 'lucide-react';
 import { Button, Chip, Field, Input } from '@/components/ui';
-import type { NodeForm, TplId, WaDataMode } from '@/types/f1Journeys';
+import type { NodeForm, TplId, WaDataMode, WaSendMode } from '@/types/f1Journeys';
 import WhatsAppTemplatePicker from './WhatsAppTemplatePicker';
+import WaCarouselCards from './WaCarouselCards';
 import RcsTemplatePicker from './RcsTemplatePicker';
 import {
   CHANNEL_NAMES, CONDITION_LABELS, GOAL_LABELS, defaultNodeName, isGeneratedName, missingTemplateError,
@@ -79,6 +80,48 @@ const WA_DATA_MODES: Array<{ key: WaDataMode; title: string; hint: string }> = [
   { key: 'with_values', title: 'With values', hint: 'All journey keys resolved per recipient' },
   { key: 'without_values', title: 'Without values', hint: 'id, d, name, img only' },
 ];
+
+/** ChatHead channels with the single-send endpoint (matches the backend's built-in list). */
+export const WA_SINGLE_SEND_CHANNELS = ['191'];
+
+const WA_SEND_MODES: Array<{ key: WaSendMode; title: string; hint: string }> = [
+  { key: 'broadcast', title: 'Broadcast', hint: 'One ChatHead broadcast per batch of contacts (.data file) — for large audiences.' },
+  { key: 'single', title: 'Single send', hint: 'One ChatHead single-send per contact, with a WhatsApp message id each — for small or targeted journeys.' },
+];
+
+/**
+ * How a WhatsApp node sends. Broadcast is today's behaviour and the default for every node saved
+ * before this option existed. Single is only offered on channels that have ChatHead's single-send
+ * endpoint. A single send uses the template as approved, so carousel card images and the
+ * .data contents choice apply to Broadcast only.
+ */
+export function WaSendModePicker({ value, channelId, onChange }: { value: WaSendMode | null | undefined; channelId: TplId | string | null | undefined; onChange: (v: WaSendMode) => void }) {
+  const uid = useId();
+  const singleOk = channelId != null && WA_SINGLE_SEND_CHANNELS.includes(String(channelId));
+  const mode: WaSendMode = value === 'single' && singleOk ? 'single' : 'broadcast';
+  return (
+    <div className={styles.subCard}>
+      <span className="ui-label" id={`${uid}-wasend`}>Send type</span>
+      <div role="radiogroup" aria-labelledby={`${uid}-wasend`} className={styles.chips}>
+        {WA_SEND_MODES.map(o => {
+          const on = mode === o.key;
+          const disabled = o.key === 'single' && !singleOk;
+          return (
+            <button key={o.key} type="button" role="radio" aria-checked={on} disabled={disabled} className={cx(styles.chip, on && styles.chipOn)}
+              title={disabled ? 'Single send is only available on channel 191' : o.hint} onClick={() => onChange(o.key)}>
+              {o.title}
+            </button>
+          );
+        })}
+      </div>
+      <span className="ui-help">
+        {WA_SEND_MODES.find(o => o.key === mode)?.hint}
+        {!singleOk && channelId ? ' Single send is only available on channel 191.' : ''}
+        {mode === 'single' ? ' Uses the template exactly as approved (card images and .data options don\'t apply).' : ''}
+      </span>
+    </div>
+  );
+}
 
 /**
  * What each recipient's ChatHead .data record carries. FIXED journeys only — the
@@ -373,12 +416,20 @@ function NodeFields(p: NodeFieldsProps) {
                   value={{ waChannelId: f.waChannelId, waTemplateId: f.whatsappTemplateId }}
                   onChange={m => set(n => ({
                     ...n, waChannelId: m.waChannelId, waChannelName: m.waChannelName, whatsappTemplateId: m.waTemplateId,
-                    waTemplateId: m.waTemplateId, waTemplateName: m.waTemplateName, ...(clearVars ? { templateVariables: {} } : {}),
+                    waTemplateId: m.waTemplateId, waTemplateName: m.waTemplateName, waTemplateFormat: m.waTemplateFormat, waCards: null,
+                    ...(n.waSendMode === 'single' && !WA_SINGLE_SEND_CHANNELS.includes(String(m.waChannelId)) ? { waSendMode: 'broadcast' as const } : {}),
+                    ...(clearVars ? { templateVariables: {} } : {}),
                   }), 'template')}
                 />
                 {errNode(tplErr, `${uid}-tplerr`)}
+                <WaCarouselCards templateId={f.whatsappTemplateId} value={f.waCards}
+                  onChange={cards => set(n => ({ ...n, waCards: cards }))}
+                  onFormat={fmt => set(n => (n.waTemplateFormat === fmt ? n : { ...n, waTemplateFormat: fmt }))} />
               </div>
-              {!continuous && <WaDataModePicker value={f.waDataMode} onChange={v => set(n => ({ ...n, waDataMode: v }))} />}
+              <WaSendModePicker value={f.waSendMode} channelId={f.waChannelId} onChange={v => set(n => ({ ...n, waSendMode: v }))} />
+              {/* A carousel row carries card images, not img/resolver values, and a single send has no
+                  .data file at all — the .data contents choice applies to a standard broadcast only. */}
+              {!continuous && f.waTemplateFormat !== 'carousel' && f.waSendMode !== 'single' && <WaDataModePicker value={f.waDataMode} onChange={v => set(n => ({ ...n, waDataMode: v }))} />}
               <div className={styles.subCard}>
                 <span className="ui-label" id={`${uid}-rest`}>Rest-of-world fallback</span>
                 <span className="ui-help">Contacts outside WhatsApp coverage get this instead.</span>

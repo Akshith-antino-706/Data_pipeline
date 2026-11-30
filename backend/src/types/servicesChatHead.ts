@@ -16,7 +16,7 @@ export interface ChatHeadDataFile {
   content: string;
   /** Rows whose header image (`img`) was filled from the template/global default. */
   mediaFilled?: number;
-  /** Carousel card images (`c{N}_media`) filled from the template's submitted cards. */
+  /** Carousel card images (`c{i}_media`) filled from the template's cards. */
   cardMediaFilled?: number;
 }
 
@@ -25,8 +25,81 @@ export interface BuildDataFileOptions {
   filename?: string | null;
   /** Header image used for rows that carry no `img`, e.g. the template's own artwork. */
   defaultMedia?: string | null;
-  /** Carousel card images in card order; set → rows get c1_media … cN_media, no `img`. */
+  /** Carousel card images in card order (shorthand for `carousel` with no button URLs). */
   cardMedia?: string[] | null;
+  /** Carousel template → rows get c{i}_media (+ c{i}_{j}_url, + the template's vars), no `img`. */
+  carousel?: CarouselSpec | null;
+}
+
+/** One carousel card as a send needs it: its image and, per button, the url_dynamic suffix. */
+export interface CarouselCardSpec {
+  media: string;
+  /** Index j = button j on the card; a string only for url_dynamic buttons, else null. */
+  urls: (string | null)[];
+}
+
+/** Everything the .data builder needs to write a carousel row (numbered from 0). */
+export interface CarouselSpec {
+  cards: CarouselCardSpec[];
+  /** The template's own body variable names, copied from each row's vars when set. */
+  vars: string[];
+}
+
+/** A button on a card, as templates/get returns it. */
+export interface WaTemplateCardButton {
+  index: number;
+  type: string;
+  subType: string;
+  text: string;
+  value: string;
+  /** url_dynamic — the row must carry c{i}_{j}_url. */
+  dynamic: boolean;
+}
+
+/** A carousel card, as templates/get returns it. */
+export interface WaTemplateCard {
+  index: number;
+  headerFormat: string;
+  /** media_link as ChatHead returns it — a public URL, or a Meta upload handle on older templates. */
+  media: string | null;
+  mediaIsUrl: boolean;
+  body: string;
+  buttons: WaTemplateCardButton[];
+}
+
+/** ChatHead account/templates/get, cut down to what a send and the journey editor need. */
+export interface WaTemplateDetails {
+  id: number;
+  name: string;
+  channel: number | null;
+  formate: string;
+  metaStatus: string | null;
+  vars: string[];
+  /** Top-level buttons (standard templates). A url_dynamic one needs a value at send time. */
+  buttons: WaTemplateCardButton[];
+  cards: WaTemplateCard[];
+}
+
+/** ChatHead single-send (one recipient, GET /apis/send/<number>/). */
+export interface ChatHeadSingleSendArgs {
+  /** The WhatsApp number of the channel — it is part of the URL path, not a parameter. */
+  number: string;
+  phone: string;
+  /** template_code (not the display name). */
+  templateCode: string;
+  /** Body variables, in the template's own order (template_vars[]). */
+  templateVars?: string[];
+  /** Button variables (template_button_vars[]), e.g. a url_dynamic path. */
+  buttonVars?: string[];
+}
+
+export type ChatHeadSingleSendResult = { ok: true; wamid: string | null; error?: undefined } | { ok: false; error: string; wamid?: undefined };
+
+/** Per-card overrides a journey WhatsApp node stores (index = card index). Empty → use the template's. */
+export interface WaCardOverride {
+  media?: string | null;
+  /** Button index → url_dynamic suffix. */
+  urls?: Record<string, string | null> | null;
 }
 
 /** JSON body returned by ChatHead's upload / broadcast endpoints. */
@@ -67,8 +140,10 @@ export interface SendBroadcastArgs extends Omit<CreateBroadcastArgs, 'dataFileId
   filename?: string | null;
   /** Explicit header image; when absent the template's own header image is looked up. */
   defaultMedia?: string | null;
-  /** Carousel card images in card order; set → rows get c1_media … cN_media, no `img`. */
+  /** Carousel card images in card order (shorthand for `carousel` with no button URLs). */
   cardMedia?: string[] | null;
+  /** Carousel template → rows get c{i}_media (+ c{i}_{j}_url), no header lookup. */
+  carousel?: CarouselSpec | null;
 }
 
 export interface SendBroadcastResult {
