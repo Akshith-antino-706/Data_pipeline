@@ -21,4 +21,4 @@ CREATE TABLE IF NOT EXISTS department_group_members (
   UNIQUE (receiver)                          -- a department can be in ONLY ONE group
 );
 
-CREATE INDEX IF NOT EXISTS idx_dgm_group ON department_group_members(group_id);
+-- idx_dgm_group (group_id) removed in 121: the primary key starts with group_id.

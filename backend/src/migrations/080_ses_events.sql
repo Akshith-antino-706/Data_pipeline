@@ -10,6 +10,5 @@ CREATE TABLE IF NOT EXISTS ses_events (
   created_at TIMESTAMPTZ DEFAULT NOW()
 );
 
-CREATE INDEX IF NOT EXISTS idx_ses_events_email ON ses_events(email);
-CREATE INDEX IF NOT EXISTS idx_ses_events_type ON ses_events(event_type);
+-- idx_ses_events_email / idx_ses_events_type removed in 121: unused, events are joined on message_id.
 CREATE INDEX IF NOT EXISTS idx_ses_events_message_id ON ses_events(message_id);

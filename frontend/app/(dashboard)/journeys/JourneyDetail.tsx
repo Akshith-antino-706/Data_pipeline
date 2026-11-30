@@ -337,6 +337,13 @@ export interface JourneyDetailOverviewProps {
   /** Loads the delivery report (sent / opened / clicked / failed) — a read call the Analytics tab already makes. */
   onLoadDelivery: () => void;
   onEntriesQuery: (page: number, status: string, q?: string) => void;
+  /**
+   * Read-only view (the Journey Archive copy): no start / pause / edit / delete / flow builder /
+   * retry. `readOnlyActions` replaces the header buttons; `notice` shows under the header.
+   */
+  readOnly?: boolean;
+  readOnlyActions?: ReactNode;
+  notice?: ReactNode;
 }
 
 type FunnelTone = 'people' | 'messages' | 'outcome';
@@ -592,10 +599,10 @@ export function JourneyDetailOverview(p: JourneyDetailOverviewProps) {
       <Card
         className={`${styles.col} ${styles.stepsCard}`}
         title="Steps"
-        actions={<Button size="sm" variant="ghost" onClick={p.onEditSteps}><GitBranch size={14} /> Open flow builder</Button>}
+        actions={p.readOnly ? undefined : <Button size="sm" variant="ghost" onClick={p.onEditSteps}><GitBranch size={14} /> Open flow builder</Button>}
       >
         {steps.length === 0 ? (
-          <EmptyState title="No steps yet" description="Add steps to decide what people receive." action={<Button size="sm" onClick={p.onEditSteps}>Add steps</Button>} />
+          <EmptyState title="No steps yet" description="Add steps to decide what people receive." action={p.readOnly ? undefined : <Button size="sm" onClick={p.onEditSteps}>Add steps</Button>} />
         ) : (
           <>
             <p className={styles.flowStart}><Users size={13} aria-hidden="true" /> People join: {howJoin.charAt(0).toLowerCase() + howJoin.slice(1)}.</p>
@@ -812,7 +819,7 @@ export function JourneyDetailOverview(p: JourneyDetailOverviewProps) {
             <span className={styles.summary} data-testid="journey-summary-line">{summary}</span>
           </div>
         </section>
-        <div className={styles.actions}>
+        {p.readOnly ? <div className={styles.actions}>{p.readOnlyActions}</div> : <div className={styles.actions}>
           {detail.status === 'draft' && (
             <Button size="sm" variant="primary" onClick={p.onStart} disabled={p.starting}>
               <Play size={14} /> {p.starting ? 'Starting…' : 'Start journey'}
@@ -838,8 +845,9 @@ export function JourneyDetailOverview(p: JourneyDetailOverviewProps) {
               </div>
             )}
           </div>
-        </div>
+        </div>}
       </header>
+      {p.notice}
 
       <Tabs items={tabs} value={section} onChange={p.onSectionChange} label="Journey sections" />
 
@@ -864,7 +872,7 @@ export function JourneyDetailOverview(p: JourneyDetailOverviewProps) {
             notSent={p.notSent?.byNode[selected.id] ?? null}
             previewLoading={p.previewLoading}
             onPreview={() => p.onPreviewNode(selected)}
-            onRetry={() => p.onRetryBlocked(selected.id)}
+            onRetry={p.readOnly ? undefined : () => p.onRetryBlocked(selected.id)}
           />
         </StepDrawer>
       )}
@@ -936,7 +944,8 @@ interface StepPanelProps {
   notSent?: JourneyNotSent['byNode'][string] | null;
   previewLoading: boolean;
   onPreview: () => void;
-  onRetry: () => void;
+  /** Absent in read-only views: the skipped-people warning then has no retry button. */
+  onRetry?: () => void;
 }
 
 function StepPanel({ node, sentence, tl, status, ranking, tpl, blocked, here, done, sent, opened, notSent, previewLoading, onPreview, onRetry }: StepPanelProps) {
@@ -989,7 +998,7 @@ function StepPanel({ node, sentence, tl, status, ranking, tpl, blocked, here, do
       {blocked > 0 && (
         <div className={styles.warnBox} role="status">
           <span><b>{fmtNum(blocked)}</b> people were skipped because no template was set when they reached this step.</span>
-          <Button size="sm" onClick={onRetry}><RefreshCw size={14} /> Retry skipped</Button>
+          {onRetry && <Button size="sm" onClick={onRetry}><RefreshCw size={14} /> Retry skipped</Button>}
         </div>
       )}
       <details className={styles.tech}>

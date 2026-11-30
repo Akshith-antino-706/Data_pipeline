@@ -2,11 +2,12 @@
 
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react';
 import {
-  GitBranch, Plus, RefreshCw, Search, Trash2, LayoutGrid, List, ChevronRight, Clock,
+  Archive, GitBranch, Plus, RefreshCw, Search, Trash2, LayoutGrid, List, ChevronRight, Clock,
 } from 'lucide-react';
 import Link from 'next/link';
+import { useRouter } from 'next/navigation';
 import hotToast from 'react-hot-toast';
-import { deleteJourney } from '@/lib/api';
+import { deleteJourney, getArchivedJourneyIds } from '@/lib/api';
 import { useUrlState } from '@/lib/useUrlState';
 import {
   Button, buttonClass, Card, Chip, StatusChip, ConfirmDialog, EmptyState, ErrorState, PageHeader, ScopedEmptyState, Select, Skeleton, Table, Tabs,
@@ -142,6 +143,16 @@ export default function JourneyList({
   } = state;
   const [deleteConfirm, setDeleteConfirm] = useState<{ id: number; name?: string } | null>(null);
   const [deletingId, setDeletingId] = useState<number | null>(null);
+  const router = useRouter();
+  // Journeys with a copy in the S3 archive (one light request; empty if the archive is off).
+  const [archivedIds, setArchivedIds] = useState<Set<number>>(() => new Set());
+  useEffect(() => {
+    let live = true;
+    getArchivedJourneyIds()
+      .then(r => { if (live) setArchivedIds(new Set((r?.data || []).map(Number))); })
+      .catch(() => { /* archive view disabled or unreachable: no chips */ });
+    return () => { live = false; };
+  }, []);
 
   // Filtering, tab counts, sorting and paging all happen on the server: `journeys` is the page.
   const total = meta?.total ?? journeys.length;
@@ -189,6 +200,24 @@ export default function JourneyList({
       >
         {busy ? <RefreshCw size={14} style={{ animation: 'spin 1s linear infinite' }} /> : <Trash2 size={14} />}
       </Button>
+    );
+  };
+
+  /** A finished one-time journey with a copy in the S3 archive: it opens on the archive screen. */
+  const isArchived = (j: JourneySummary) => j.status === 'completed' && !isAlwaysOn(j) && archivedIds.has(Number(j.journey_id));
+  const openJourney = (j: JourneySummary) => {
+    if (isArchived(j)) router.push(`/journeys/archive/${j.journey_id}`);
+    else onOpen(j.journey_id);
+  };
+
+  /** "Archived" chip on a journey that opens on the archive screen. */
+  const archiveChip = (j: JourneySummary) => {
+    if (!isArchived(j)) return null;
+    return (
+      <Link href={`/journeys/archive/${j.journey_id}`} className={styles.archiveLink} onClick={e => e.stopPropagation()}
+        title="Copied to the S3 archive. Open the archive copy of this journey." aria-label={`Open the archive copy of ${j.name || `journey ${j.journey_id}`}`}>
+        <Chip tone="info"><Archive size={12} aria-hidden="true" /> Archived</Chip>
+      </Link>
     );
   };
 
@@ -341,13 +370,16 @@ export default function JourneyList({
             const st = statusView(j);
             const conv = num(j.conversion_rate);
             return (
-              <Card key={j.journey_id} className={styles.jcard} onClick={() => onOpen(j.journey_id)}>
+              <Card key={j.journey_id} className={styles.jcard} onClick={() => openJourney(j)}>
                 <div className={styles.cardTop}>
                   <div style={{ minWidth: 0 }}>
-                    <button type="button" className={styles.nameBtn} onClick={e => { e.stopPropagation(); onOpen(j.journey_id); }}>{j.name}</button>
+                    <button type="button" className={styles.nameBtn} onClick={e => { e.stopPropagation(); openJourney(j); }}>{j.name}</button>
                     {j.segment_name && <div className="ui-help">{j.segment_name}</div>}
                   </div>
-                  <StatusChip tone={st.tone}>{st.label}</StatusChip>
+                  <div className={styles.statusCol}>
+                    <StatusChip tone={st.tone}>{st.label}</StatusChip>
+                    {archiveChip(j)}
+                  </div>
                 </div>
                 {channelChips(j)}
                 <dl className={styles.stats}>
@@ -392,13 +424,16 @@ export default function JourneyList({
               const st = statusView(j);
               const conv = num(j.conversion_rate);
               return (
-                <tr key={j.journey_id} className={styles.row} onClick={() => onOpen(j.journey_id)}>
+                <tr key={j.journey_id} className={styles.row} onClick={() => openJourney(j)}>
                   <td style={{ minWidth: 220 }}>
-                    <button type="button" className={styles.nameBtn} onClick={e => { e.stopPropagation(); onOpen(j.journey_id); }}>{j.name}</button>
+                    <button type="button" className={styles.nameBtn} onClick={e => { e.stopPropagation(); openJourney(j); }}>{j.name}</button>
                     <div className="ui-help">{j.segment_name || '—'}</div>
                   </td>
                   <td>
-                    <StatusChip tone={st.tone}>{st.label}</StatusChip>
+                    <div className={styles.statusCol} style={{ alignItems: 'flex-start' }}>
+                      <StatusChip tone={st.tone}>{st.label}</StatusChip>
+                      {archiveChip(j)}
+                    </div>
                     {isScheduled(j) && j.scheduled_start_at && <div className="ui-help" style={{ marginTop: 4 }}>Starts {dubaiTime(j.scheduled_start_at)}</div>}
                   </td>
                   <td className="ui-help" style={{ color: 'var(--ink2)', fontSize: 13 }}>{isAlwaysOn(j) ? 'Always-on' : 'One-time'}</td>

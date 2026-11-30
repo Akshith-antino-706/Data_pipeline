@@ -17,7 +17,6 @@ import type { ArchiveTableOptions, ArchiveTableSort } from '@/lib/api';
 import { useUrlState } from '@/lib/useUrlState';
 import { nodeLabel } from '@/lib/nodeLabel';
 import { Button, Card, Chip, Skeleton } from '@/components/ui';
-import StepEmailModal from '../analytics/StepEmailModal';
 import styles from '../analytics/analytics.module.css';
 import tiles from '../analytics/InsightsOverview.module.css';
 import {
@@ -26,6 +25,7 @@ import {
 } from '../analytics/tableParts';
 import type { AnalyticsRow } from '../analytics/tableParts';
 import ArchivedEmailModal from './ArchivedEmailModal';
+import ArchivedMessageModal from './ArchivedMessageModal';
 
 interface ArchiveRow extends AnalyticsRow {
   completed_month: string;
@@ -45,7 +45,7 @@ interface ArchiveTableInfo { rows?: number | string | null; gz_bytes?: number | 
 interface ExpandedState { loading: boolean; nodes?: AnalyticsRow[]; tables?: Array<[string, ArchiveTableInfo]>; error?: string }
 type Preview =
   | { kind: 'archived-email'; journeyId: number | string; nodeId: string; label?: string }
-  | { kind: 'whatsapp'; waTemplateId: string | number; label?: string };
+  | { kind: 'archived-message'; journeyId: number | string; nodeId: string; label?: string };
 
 const TYPE_FILTERS = ['all', 'fixed', 'continuous'] as const;
 type TypeFilter = typeof TYPE_FILTERS[number];
@@ -64,10 +64,12 @@ const monthLabel = (m: string) => new Date(`${m}-01T00:00:00Z`).toLocaleString('
 /** When the journey finished: its last send day, else the month it was filed under. */
 const completedLabel = (r: ArchiveRow) => dubaiDate(r.last_sent_at) || monthLabel(r.completed_month);
 
-/** What the eye button opens for an archived step: the archived email, or the WhatsApp template. */
+/** What the eye button opens for an archived step: its archived email, or its archived WhatsApp / SMS / RCS message. */
 function previewOf(r: ArchiveRow, n: AnalyticsRow): Preview | null {
-  if (n.wa_template_id) return { kind: 'whatsapp', waTemplateId: n.wa_template_id, label: n.node_label };
-  if (n.template_id && n.node_id && r.has_templates) return { kind: 'archived-email', journeyId: r.journey_id, nodeId: n.node_id, label: n.node_label };
+  if (!n.node_id) return null;
+  const channel = String(n.step_channel || 'email').toLowerCase();
+  if (channel !== 'email') return { kind: 'archived-message', journeyId: r.journey_id, nodeId: n.node_id, label: n.node_label };
+  if (n.template_id && r.has_templates) return { kind: 'archived-email', journeyId: r.journey_id, nodeId: n.node_id, label: n.node_label };
   return null;
 }
 
@@ -252,7 +254,7 @@ export default function ArchiveTable() {
             <tbody>
               {exp.nodes.map(n => {
                 const pv = previewOf(r, n);
-                const what = pv?.kind === 'whatsapp' ? 'WhatsApp message' : 'email';
+                const what = pv?.kind === 'archived-message' ? `${String(n.step_channel || '').toLowerCase() === 'whatsapp' ? 'WhatsApp' : String(n.step_channel || '').toUpperCase()} message` : 'email';
                 return (
                   <tr key={n.node_id}>
                     <td className={styles.left} title={n.node_label}>{n.node_label || nodeLabel(n.node_id)}</td>
@@ -450,8 +452,8 @@ export default function ArchiveTable() {
         {preview?.kind === 'archived-email' && (
           <ArchivedEmailModal journeyId={preview.journeyId} nodeId={preview.nodeId} label={preview.label} onClose={() => setPreview(null)} />
         )}
-        {preview?.kind === 'whatsapp' && (
-          <StepEmailModal step={preview} readOnly onClose={() => setPreview(null)} />
+        {preview?.kind === 'archived-message' && (
+          <ArchivedMessageModal journeyId={preview.journeyId} nodeId={preview.nodeId} label={preview.label} onClose={() => setPreview(null)} />
         )}
       </Card>
     </>

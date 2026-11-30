@@ -4,7 +4,7 @@ vi.mock('../src/config/database.js', () => ({ default: { connect: vi.fn(), query
 
 import { archiveReport, archiveReportRecipients, sendArchiveReport, type ArchiveRunSummary } from '../src/services/JourneyArchiveService.js';
 
-const empty = (): ArchiveRunSummary => ({ archived: [], failed: [], tooRecent: [], tooBig: [], backedOff: [], wouldArchive: [], templatesBackfilled: [] });
+const empty = (): ArchiveRunSummary => ({ archived: [], failed: [], tooRecent: [], tooBig: [], backedOff: [], wouldArchive: [], backfilled: [], unsupported: [] });
 const NOW = new Date('2026-11-19T18:40:00Z');   // 22:40 Dubai
 
 describe('journey archive nightly report', () => {

@@ -12,6 +12,7 @@ import type { SendBroadcastResult } from '../types/servicesChatHead.js';
 import type { U2ChBroadcastBody, U2ChRegisterBody, U2ChDataFileBody, U2ChTestSendBody, U2DataFileRow } from '../types/u2Routes.js';
 import { clampInt } from '../utils/validate.js';
 import { buildCarouselCards } from '../utils/waCarousel.js';
+import { fetchChatheadTemplatePreview } from '../utils/chatheadTemplatePreview.js';
 
 const router = express.Router();
 
@@ -130,28 +131,12 @@ router.get('/templates/all', async (req: QueryRequest, res: Response) => {
 });
 
 // GET /api/v3/chathead/templates/:id/preview — full rendered template HTML
-// (header image + body + footer). Uses the account/template_content/show endpoint,
-// which returns the real content — the services/templates/content endpoint returns
-// empty for many templates. Session-less as long as c + app_key are both sent.
+// (header image + body + footer); see utils/chatheadTemplatePreview.
 router.get('/templates/:id/preview', async (req, res) => {
   try {
-    const r = await fetch(`${CH_ACCOUNT_BASE}/template_content/show`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-      body: new URLSearchParams({
-        c: CLIENT, id: String(req.params.id), app_key: APP_KEY, formate: 'html',
-      }).toString(),
-    });
-    const body = await r.text();
-    // ChatHead returns a JSON error object (e.g. {"status":"error","msg":"Login required"})
-    // when auth is missing/invalid — surface that instead of rendering it as content.
-    if (body.trim().startsWith('{')) {
-      try {
-        const j = JSON.parse(body) as ChatheadJson;
-        if (j?.status === 'error') return res.json({ success: false, error: j.msg || 'preview unavailable', data: { content: '', bytes: 0 } });
-      } catch { /* not JSON — treat as HTML below */ }
-    }
-    res.json({ success: true, data: { content: body, bytes: body.length } });
+    const p = await fetchChatheadTemplatePreview(req.params.id);
+    if (!p.ok) return res.json({ success: false, error: p.error, data: { content: '', bytes: 0 } });
+    res.json({ success: true, data: { content: p.content, bytes: p.content.length } });
   } catch (err) {
     res.status(500).json({ success: false, error: (err as Error).message });
   }

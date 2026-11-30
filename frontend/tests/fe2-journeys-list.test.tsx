@@ -384,3 +384,46 @@ describe('Journeys list page', () => {
     expect(window.location.pathname).toBe('/journeys');
   });
 });
+
+describe('Journeys list: archive chip', () => {
+  const ROWS = [
+    J(527, 'AD Activities', 'completed'),                                   // archived
+    J(528, 'SG Activities', 'completed'),                                   // completed, not archived yet
+    J(279, 'Product view GTM', 'completed', { journey_type: 'gtm' }),       // always-on: never shows the chip
+    J(1, 'Welcome Series', 'active'),                                       // id in the archive list but running
+  ];
+
+  it('marks completed one-time journeys that have an archive copy and links to the archive screen', async () => {
+    mockList(ROWS);
+    vi.mocked(api.getArchivedJourneyIds).mockResolvedValue({ data: [527, 279, 1] });
+    window.history.replaceState(null, '', '/journeys?status=all');
+    renderPage();
+    await screen.findByText('AD Activities');
+    await waitFor(() => expect(screen.getAllByText('Archived')).toHaveLength(1));
+    const link = screen.getByText('Archived').closest('a');
+    expect(link?.getAttribute('href')).toBe('/journeys/archive/527');
+    expect(api.getArchivedJourneyIds).toHaveBeenCalledTimes(1);
+  });
+
+  it('opens an archived journey on the archive screen when its card is clicked', async () => {
+    mockList(ROWS);
+    vi.mocked(api.getArchivedJourneyIds).mockResolvedValue({ data: [527] });
+    window.history.replaceState(null, '', '/journeys?status=completed');
+    renderPage();
+    await waitFor(() => expect(screen.getByText('Archived')).toBeTruthy());
+    fireEvent.click(screen.getByRole('button', { name: 'AD Activities' }));
+    expect(nav.replace).toHaveBeenCalledWith('/journeys/archive/527');
+    nav.replace.mockClear();
+    fireEvent.click(screen.getByRole('button', { name: 'SG Activities' }));      // not archived: the live page as before
+    expect(nav.replace).not.toHaveBeenCalledWith('/journeys/archive/528');
+  });
+
+  it('shows no chip when the archive list is unavailable', async () => {
+    mockList(ROWS);
+    vi.mocked(api.getArchivedJourneyIds).mockRejectedValue(new Error('Journey archive view is disabled'));
+    window.history.replaceState(null, '', '/journeys?status=completed');
+    renderPage();
+    await screen.findByText('AD Activities');
+    expect(screen.queryByText('Archived')).toBeNull();
+  });
+});

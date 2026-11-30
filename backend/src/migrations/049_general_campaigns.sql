@@ -39,8 +39,8 @@ CREATE TABLE IF NOT EXISTS popularity_snapshots (
   UNIQUE (journey_id, node_id, run_id, product_type, theme, position)
 );
 
-CREATE INDEX IF NOT EXISTS idx_popularity_snapshots_lookup
-  ON popularity_snapshots (journey_id, node_id, run_id);
+-- idx_popularity_snapshots_lookup (journey_id, node_id, run_id) removed in 121: the UNIQUE key
+-- above starts with the same columns.
 
 -- ── 3. journey_entries: track BullMQ enqueue state ────────────
 -- last_run_id lets the producer skip entries already enqueued in the current
@@ -50,5 +50,6 @@ ALTER TABLE journey_entries
   ADD COLUMN IF NOT EXISTS last_enqueued_at   TIMESTAMPTZ,
   ADD COLUMN IF NOT EXISTS bullmq_job_id      TEXT;
 
-CREATE INDEX IF NOT EXISTS idx_journey_entries_run
-  ON journey_entries (journey_id, last_run_id);
+-- idx_journey_entries_run (journey_id, last_run_id) removed in 121: the run-id updates match by
+-- entry_id (primary key) and journey lookups use idx_journey_entries_journey. Indexing a column
+-- rewritten on every send also kept those updates from happening in place.
