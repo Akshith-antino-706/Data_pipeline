@@ -222,6 +222,8 @@ export const regenerateJourneyQaReports = () => request('/api/v3/journeys/analyt
 export const getArchivedJourneys = (fresh?: boolean) => request(`/api/v3/journey-archive${fresh ? '?fresh=1' : ''}`);
 export const getArchivedJourney = (id: Id) => request(`/api/v3/journey-archive/${id}`);
 export const getArchivedNodeEmail = (id: Id, nodeId: string) => request(`/api/v3/journey-archive/${id}/nodes/${encodeURIComponent(nodeId)}/email`);
+/** What a WhatsApp / SMS / RCS step sent, from the archive (template, a sent preview, counts). */
+export const getArchivedNodeMessage = (id: Id, nodeId: string) => request(`/api/v3/journey-archive/${id}/nodes/${encodeURIComponent(nodeId)}/message`);
 export const getArchivedTableDownload = (id: Id, table: string) => request(`/api/v3/journey-archive/${id}/download/${encodeURIComponent(table)}`);
 /** The archive table — same filters/sorts as the Performance table, plus month and "completed". */
 export type ArchiveTableSort = JourneyAnalyticsSort | 'completed';
@@ -236,6 +238,13 @@ export async function downloadArchiveCsv({ fresh: _fresh, page: _page, limit: _l
   saveBlob(await res.blob(), `journey-archive-${new Date().toISOString().slice(0, 10)}.csv`);
 }
 export const getArchiveNodes = (id: Id, date?: string) => request(`/api/v3/journey-archive/${id}/nodes${date ? `?date=${date}` : ''}`);
+// The journey detail page rebuilt from the archive — same shapes as getJourney / getJourneyCampaignAnalytics,
+// getJourneyTimeline + getJourneyNotSent, and getJourneyEntries (used by /journeys/archive/:id).
+export const getArchivedJourneyDetail = (id: Id) => request(`/api/v3/journey-archive/${id}/detail`);
+/** Ids of journeys that have an archive copy (marks them on the Journeys list). */
+export const getArchivedJourneyIds = () => request<{ data?: number[] }>('/api/v3/journey-archive/ids');
+export const getArchivedJourneyActivity = (id: Id) => request(`/api/v3/journey-archive/${id}/activity`);
+export const getArchivedJourneyEntries = (id: Id, params: QueryParams = {}) => { const qs = toQuery(params); return request(`/api/v3/journey-archive/${id}/entries?${qs}`); };
 export const getJourney = (id: Id) => request(`/api/v3/journeys/${id}`);
 export const createJourney = (data: JsonBody) => request('/api/v3/journeys', { method: 'POST', body: JSON.stringify(data) });
 // Progress of the background audience build kicked off by createJourney — 'building' | 'done' | 'failed'.

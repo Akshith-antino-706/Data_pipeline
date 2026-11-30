@@ -208,7 +208,7 @@ CREATE TABLE IF NOT EXISTS campaign_analytics (
     CONSTRAINT uq_analytics_bucket UNIQUE (campaign_id, hour_bucket, channel)
 );
 
-CREATE INDEX IF NOT EXISTS idx_analytics_campaign ON campaign_analytics (campaign_id);
+-- idx_analytics_campaign (campaign_id) removed in 121: uq_analytics_bucket starts with campaign_id.
 CREATE INDEX IF NOT EXISTS idx_analytics_hour ON campaign_analytics (hour_bucket DESC);
 
 -- ── 6. DATA ENRICHMENT LOG ──────────────────────────────────

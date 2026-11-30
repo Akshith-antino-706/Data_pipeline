@@ -6,6 +6,12 @@
  *   journeys/completed_month=YYYY-MM/journey_id=N/<table>.csv.gz + _columns.csv + manifest.json
  * — the layout the Journey Archive screen (routes/journeyArchive.js) reads.
  *
+ * Every channel is archived, not just email: each channel's send log (CHANNEL_SEND_LOGS), the
+ * WhatsApp delivery counters (chathead_broadcasts), the message each step sent (email templates +
+ * channel_messages.json.gz) and a snapshot of the journey's contacts (journey_contacts). A journey
+ * using a channel with no registered send log is refused rather than archived incomplete.
+ * Journeys archived before a file existed get it added by the back-fill step (backfillExtras).
+ *
  * Read-only on the database: every query runs in its own READ ONLY transaction with a
  * statement timeout; the big tables are streamed per node with COPY → gzip → S3 multipart,
  * so memory stays flat. manifest.json is written LAST, only after every table's row count
@@ -19,10 +25,38 @@ import { S3Client, ListObjectsV2Command, PutObjectCommand, HeadObjectCommand, Ge
 import { Upload } from '@aws-sdk/lib-storage';
 import type { PoolClient } from 'pg';
 import pool from '../config/database.js';
+import { fetchChatheadTemplatePreview } from '../utils/chatheadTemplatePreview.js';
 
 /** journey_flows node/edge — only the fields the archive reads. */
-interface ArchiveNode { id: string; type?: string; data?: { channel?: string; label?: string; emailTemplateId?: string | number; templateId?: string | number; sendHour?: number | string | null } }
+interface ArchiveNode {
+  id: string; type?: string;
+  data?: {
+    channel?: string; label?: string; emailTemplateId?: string | number; templateId?: string | number; sendHour?: number | string | null;
+    waTemplateId?: string | number; waTemplateName?: string; whatsappTemplateId?: string | number; smsTemplateId?: string | number;
+    rcsTemplateCode?: string; rcsTemplateName?: string; rcsTemplateType?: string;
+  };
+}
 interface ArchiveEdge { source: string; target: string }
+
+/**
+ * Where each channel records a journey's sends — all of them are archived. A channel missing here
+ * (e.g. push, until it logs its sends somewhere) makes the archive REFUSE the journey, so a journey
+ * is never archived without its sends. Adding a channel = its log table here (+ the screen reads it).
+ */
+export const CHANNEL_SEND_LOGS: Record<string, string> = {
+  email: 'email_send_log',
+  whatsapp: 'whatsapp_send_log',
+  sms: 'sms_send_log',
+  rcs: 'journey_events',      // RCS sends are journey_events rows with channel 'rcs'
+};
+
+const nodeChannel = (n: ArchiveNode) => (n.data?.channel || 'email').toLowerCase();
+
+/** Channels a journey's steps use that have no archived send log (the journey must not be archived). */
+export function unarchivableChannels(nodes: ArchiveNode[] | null | undefined): string[] {
+  const used = new Set((nodes || []).filter(n => n.type === 'action').map(nodeChannel));
+  return [...used].filter(c => !Object.hasOwn(CHANNEL_SEND_LOGS, c)).sort();
+}
 
 interface ArchiveJourney {
   journey_id: number | string;
@@ -34,9 +68,10 @@ interface ArchiveJourney {
 }
 
 interface NodeCount { node_id: string | null; n: number }
-interface ArchivedEntry { dir: string; hasTemplates?: boolean }
+interface ArchivedEntry { dir: string; files: Set<string> }
 interface TableExport { rows: number; gz_bytes: number }
 interface TemplatesExport { gz_bytes: number; templates: number; nodes: number }
+interface ChannelMessagesExport { gz_bytes: number; nodes: number }
 
 export interface ArchiveConfig {
   enabled: boolean;
@@ -47,6 +82,7 @@ export interface ArchiveConfig {
   includeTest: boolean;
   maxEmails: number;
   retryHours: number;
+  backfillPerRun: number;
 }
 
 /** Per-run overrides (admin route): undefined values fall back to the env config. */
@@ -61,7 +97,13 @@ interface ArchiveManifest {
   completed_month: string;
   duration_ms: number;
   tables: Record<string, TableExport>;
-  extras: { email_templates: TemplatesExport & { backfilled_at?: string } };
+  extras: {
+    email_templates?: TemplatesExport & { backfilled_at?: string };
+    channel_messages?: ChannelMessagesExport & { backfilled_at?: string };
+    /** journey_node_stats was exported after the stats job counted every channel (not just email). */
+    stats_all_channels?: boolean;
+    backfilled?: Array<{ at: string; files: string[] }>;
+  };
 }
 
 export interface ArchiveRunSummary {
@@ -77,7 +119,12 @@ export interface ArchiveRunSummary {
   tooBig: Array<{ journey_id: number | string; emails: number }>;
   backedOff: Array<{ journey_id: number | string; failed_at: string }>;
   wouldArchive: Array<{ journey_id: number | string; name: string; last_sent_at: Date | string | undefined; month: string; emails: number }>;
-  templatesBackfilled: Array<{ journey_id: number; dryRun?: boolean; templates?: number; nodes?: number }>;
+  /** Archived journeys that got files added which did not exist when they were archived. */
+  backfilled: Array<{ journey_id: number; dryRun?: boolean; files: string[] }>;
+  /** Not archived: a step uses a channel whose sends are not archived (CHANNEL_SEND_LOGS). */
+  unsupported: Array<{ journey_id: number | string; channels: string[] }>;
+  /** Archived journeys still lacking a file (before this run's back-fill). */
+  behind?: number;
 }
 
 const BUCKET = () => process.env.ARCHIVE_S3_BUCKET || 'rayna-journey-archive-022278165625';
@@ -107,6 +154,8 @@ export function archiveConfig(env: NodeJS.ProcessEnv = process.env): ArchiveConf
     maxEmails:   Math.max(1, parseInt(env.JOURNEY_ARCHIVE_MAX_EMAILS || '3000000', 10)),
     // A journey that failed is not tried again for this long, so it can't use up every night's run.
     retryHours:  Math.max(1, parseInt(env.JOURNEY_ARCHIVE_RETRY_HOURS || '72', 10)),
+    // Older archives brought up to date per run (contact snapshot etc.), on top of maxPerRun.
+    backfillPerRun: Math.max(0, parseInt(env.JOURNEY_ARCHIVE_BACKFILL_PER_RUN || '10', 10)),
   };
 }
 
@@ -130,22 +179,24 @@ async function readOnly<T>(fn: (client: PoolClient) => Promise<T>, timeout = '60
   }
 }
 
-// Archived journeys: journey_id → { dir, hasTemplates } (a journey counts once its manifest exists).
+// Archived journeys: journey_id → { dir, files } (a journey counts once its manifest exists).
 async function archivedJourneys(): Promise<Map<number, ArchivedEntry>> {
   const out = new Map<number, ArchivedEntry>();
-  const templates = new Set<string>();
+  const filesByDir = new Map<string, Set<string>>();
   let token: string | undefined;
   do {
     const page = await s3().send(new ListObjectsV2Command({ Bucket: BUCKET(), Prefix: 'journeys/', ContinuationToken: token }));
     for (const o of page.Contents || []) {
       if (!o.Key) continue;
       const m = MANIFEST_RE.exec(o.Key);
-      if (m) out.set(Number(m[1]), { dir: o.Key.slice(0, -'manifest.json'.length) });
-      if (o.Key.endsWith(`/${TEMPLATES_FILE}`)) templates.add(o.Key.slice(0, -TEMPLATES_FILE.length));
+      if (m) out.set(Number(m[1]), { dir: o.Key.slice(0, -'manifest.json'.length), files: new Set() });
+      const slash = o.Key.lastIndexOf('/');
+      const dir = o.Key.slice(0, slash + 1);
+      (filesByDir.get(dir) ?? filesByDir.set(dir, new Set()).get(dir)!).add(o.Key.slice(slash + 1));
     }
     token = page.IsTruncated ? page.NextContinuationToken : undefined;
   } while (token);
-  for (const v of out.values()) v.hasTemplates = templates.has(v.dir);
+  for (const v of out.values()) v.files = filesByDir.get(v.dir) ?? new Set();
   return out;
 }
 
@@ -212,9 +263,9 @@ async function lastSentAt(j: ArchiveJourney, emailCounts: NodeCount[], log: (m: 
 
 const dubaiMonth = (ts: Date | string | undefined): string => new Date(new Date(ts ?? Date.now()).getTime() + DUBAI_MS).toISOString().slice(0, 7);
 
-// Stream every chunk of one table into ONE gzipped CSV in S3. Each chunk is its own COPY in its
-// own READ ONLY transaction (short snapshots); only the first chunk writes the header row.
-async function exportTable(key: string, table: string, chunks: string[]): Promise<TableExport> {
+// Stream every SELECT (one chunk each) into ONE gzipped CSV in S3. Each chunk is its own COPY in
+// its own READ ONLY transaction (short snapshots); only the first chunk writes the header row.
+async function exportTable(key: string, table: string, selects: string[]): Promise<TableExport> {
   let bytes = 0;
   const counter = new Transform({ transform(buf: Buffer, _e, cb) { bytes += buf.length; cb(null, buf); } });
   const gzip = zlib.createGzip({ level: 6 });
@@ -230,10 +281,9 @@ async function exportTable(key: string, table: string, chunks: string[]): Promis
   uploadFailed.catch(() => {});
   let rows = 0;
   try {
-    for (let i = 0; i < chunks.length; i++) {
+    for (let i = 0; i < selects.length; i++) {
       rows += await readOnly(c => Promise.race([uploadFailed, new Promise<number>((resolve, reject) => {
-        const stream = c.query(copyTo(
-          `COPY (SELECT * FROM ${table} WHERE ${chunks[i]}) TO STDOUT WITH (FORMAT csv, HEADER ${i === 0})`));
+        const stream = c.query(copyTo(`COPY (${selects[i]}) TO STDOUT WITH (FORMAT csv, HEADER ${i === 0})`));
         stream.on('error', reject);
         stream.on('end', () => resolve(stream.rowCount));
         stream.pipe(gzip, { end: false });
@@ -319,25 +369,155 @@ async function exportEmailTemplates(j: ArchiveJourney, dir: string): Promise<Tem
   return { gz_bytes: body.length, templates: templates.length, nodes: emailNodes.length };
 }
 
-// Add the templates file to a journey archived before it existed, and note it in the manifest.
-async function backfillEmailTemplates(jid: number, dir: string): Promise<TemplatesExport> {
-  const { rows: [j] } = await readOnly(c => c.query<ArchiveJourney>(
-    'SELECT journey_id, name, nodes, edges FROM journey_flows WHERE journey_id = $1', [jid]));
-  if (!j) throw new Error('journey no longer in journey_flows');
-  const res = await exportEmailTemplates(j, dir);
-  const out = await s3().send(new GetObjectCommand({ Bucket: BUCKET(), Key: `${dir}manifest.json` }));
-  if (!out.Body) throw new Error('manifest.json has no body');
-  const manifest = JSON.parse(await out.Body.transformToString()) as ArchiveManifest;
-  manifest.extras = { ...(manifest.extras || {}), email_templates: { ...res, backfilled_at: new Date().toISOString() } };
-  await s3().send(new PutObjectCommand({
-    Bucket: BUCKET(), Key: `${dir}manifest.json`, Body: JSON.stringify(manifest, null, 2), ContentType: 'application/json',
-  }));
+// ── Per-channel messages (everything that is not email) ──────────────────────────────────────
+
+const CHANNEL_FILE = 'channel_messages.json.gz';
+
+/**
+ * What each non-email step sent, for the archive screen's message preview and step numbers:
+ * WhatsApp (template + one sent preview, from whatsapp_send_log), SMS (message text, sender,
+ * DLT template, from sms_send_log), RCS (template from the step, counts from journey_events) and
+ * any other channel (its step settings). Written as one gzipped JSON next to the tables.
+ */
+async function exportChannelMessages(j: ArchiveJourney, dir: string): Promise<ChannelMessagesExport> {
+  const jid = Number(j.journey_id);
+  const steps = (j.nodes || []).filter(n => n.type === 'action' && nodeChannel(n) !== 'email');
+  const nodes: Record<string, unknown> = {};
+  for (const n of steps) {
+    const channel = nodeChannel(n);
+    const d = n.data || {};
+    const base = {
+      channel, label: d.label || n.id, send_hour: d.sendHour || null,
+      template: {
+        id: d.waTemplateId ?? d.whatsappTemplateId ?? d.smsTemplateId ?? d.templateId ?? null,
+        name: d.waTemplateName ?? d.rcsTemplateName ?? null, code: d.rcsTemplateCode ?? null, type: d.rcsTemplateType ?? null,
+      },
+    };
+    if (channel === 'whatsapp') {
+      const { rows: [r] } = await readOnly(c => c.query<Record<string, unknown>>(`
+        SELECT COUNT(*)::int AS messages, COUNT(*) FILTER (WHERE status = 'failed')::int AS failed,
+               MIN(sent_at) AS first_sent_at, MAX(sent_at) AS last_sent_at,
+               MODE() WITHIN GROUP (ORDER BY template_name) AS template_name,
+               MODE() WITHIN GROUP (ORDER BY template_id) AS template_id,
+               (SELECT preview FROM whatsapp_send_log p WHERE p.journey_id = $1 AND p.node_id = $2 AND p.preview IS NOT NULL
+                  AND p.status <> 'failed' LIMIT 1) AS preview
+          FROM whatsapp_send_log WHERE journey_id = $1 AND node_id = $2`, [jid, n.id]), COPY_TIMEOUT);
+      // The send log rarely stores a preview, so keep the template's own rendered content from
+      // ChatHead (what the eye button shows) — it survives the template being edited or deleted.
+      const tid = d.waTemplateId ?? d.whatsappTemplateId ?? r.template_id;
+      let preview_html: string | null = null, preview_error: string | null = null;
+      if (tid != null && !r.preview) {
+        try {
+          const p = await fetchChatheadTemplatePreview(tid as string | number);
+          if (p.ok) preview_html = p.content; else preview_error = p.error;
+        } catch (err) { preview_error = (err as Error).message; }
+      }
+      nodes[n.id] = { ...base, ...r, preview_html, preview_error };
+    } else if (channel === 'sms') {
+      const { rows: [r] } = await readOnly(c => c.query<Record<string, unknown>>(`
+        SELECT COUNT(*)::int AS messages, COUNT(*) FILTER (WHERE status = 'failed')::int AS failed,
+               MIN(sent_at) AS first_sent_at, MAX(sent_at) AS last_sent_at,
+               MODE() WITHIN GROUP (ORDER BY sender_mask) AS sender_mask, MODE() WITHIN GROUP (ORDER BY dlt_template_id) AS dlt_template_id,
+               (SELECT message_body FROM sms_send_log p WHERE p.journey_id = $1 AND p.node_id = $2 AND p.message_body IS NOT NULL
+                  AND p.status <> 'failed' LIMIT 1) AS preview
+          FROM sms_send_log WHERE journey_id = $1 AND node_id = $2`, [jid, n.id]), COPY_TIMEOUT);
+      nodes[n.id] = { ...base, ...r };
+    } else if (channel === 'rcs') {
+      const { rows: [r] } = await readOnly(c => c.query<Record<string, unknown>>(`
+        SELECT COUNT(*) FILTER (WHERE event_type = 'action_sent')::int AS messages,
+               COUNT(*) FILTER (WHERE event_type = 'action_failed')::int AS failed,
+               MIN(created_at) FILTER (WHERE event_type = 'action_sent') AS first_sent_at,
+               MAX(created_at) FILTER (WHERE event_type = 'action_sent') AS last_sent_at
+          FROM journey_events WHERE journey_id = $1 AND node_id = $2 AND channel = 'rcs'`, [jid, n.id]), COPY_TIMEOUT);
+      nodes[n.id] = { ...base, ...r };
+    } else {
+      nodes[n.id] = base;
+    }
+  }
+  const doc = { journey_id: jid, exported_at: new Date().toISOString(), nodes };
+  const body = zlib.gzipSync(Buffer.from(JSON.stringify(doc)));
+  await s3().send(new PutObjectCommand({ Bucket: BUCKET(), Key: `${dir}${CHANNEL_FILE}`, Body: body, ContentType: 'application/gzip' }));
+  return { gz_bytes: body.length, nodes: steps.length };
+}
+
+// ── What a complete archive holds ────────────────────────────────────────────────────────────
+
+/** Tables copied as-is: every row of this journey (or its segment). */
+const ARCHIVE_TABLES = ['journey_flows', 'custom_segments', 'journey_node_stats', 'unsubscribe_log', 'journey_entries',
+  'journey_events', ...new Set(Object.values(CHANNEL_SEND_LOGS).filter(t => t !== 'journey_events')),
+  'journey_skip_log', 'journey_node_rankings'];
+const PER_NODE = new Set(['journey_events', 'email_send_log']);
+
+/** The contact snapshot: who each person in the journey was when it was archived. */
+const CONTACT_COLUMNS: Array<[string, string]> = [
+  ['id', 'unified_id'], ['name', 'name'], ['email', 'email'], ['mobile', 'mobile'], ['booking_status', 'booking_status'],
+  ['country', 'country'], ['contact_type', 'contact_type'], ['email_unsubscribe', 'email_unsubscribe'], ['wa_unsubscribe', 'wa_unsubscribe'],
+];
+
+/**
+ * Files built from a query rather than a journey_id filter: the WhatsApp delivery counters (linked
+ * through the send log's external_id, exactly as the live page joins them) and the contact snapshot.
+ */
+const DERIVED_TABLES: Record<string, (jid: number) => string> = {
+  chathead_broadcasts: jid => `SELECT * FROM chathead_broadcasts WHERE chathead_broadcast_id::text IN
+    (SELECT DISTINCT external_id FROM whatsapp_send_log WHERE journey_id = ${jid} AND external_id IS NOT NULL)`,
+  journey_contacts: jid => `SELECT ${CONTACT_COLUMNS.map(([col, as]) => `uc.${col} AS ${as}`).join(', ')} FROM unified_contacts uc
+    WHERE uc.id IN (SELECT customer_id FROM journey_entries WHERE journey_id = ${jid})`,
+};
+
+/** Every file a complete archive has (the back-fill adds whichever an older archive lacks). */
+export const REQUIRED_FILES = [...ARCHIVE_TABLES, ...Object.keys(DERIVED_TABLES)].map(t => `${t}.csv.gz`)
+  .concat(TEMPLATES_FILE, CHANNEL_FILE, '_columns.csv');
+
+const nonEmailChannels = (nodes: ArchiveNode[] | null | undefined) =>
+  [...new Set((nodes || []).filter(n => n.type === 'action').map(nodeChannel).filter(c => c !== 'email'))];
+
+async function exportOneTable(dir: string, table: string, j: ArchiveJourney, emailCounts?: NodeCount[]): Promise<TableExport> {
+  const jid = Number(j.journey_id);
+  let selects: string[]; let expected: number | undefined;
+  if (Object.hasOwn(DERIVED_TABLES, table)) {
+    selects = [DERIVED_TABLES[table](jid)];
+  } else if (PER_NODE.has(table)) {
+    const counts = table === 'email_send_log' && emailCounts ? emailCounts : await nodeCounts(table, jid);
+    selects = counts.map(r => `SELECT * FROM ${table} WHERE journey_id = ${jid} AND ${r.node_id == null ? 'node_id IS NULL' : `node_id = ${lit(r.node_id)}`}`);
+    expected = counts.reduce((s, r) => s + r.n, 0);
+  } else if (table === 'custom_segments') {
+    selects = [`SELECT * FROM custom_segments WHERE ${j.custom_segment_id ? `id = ${Number(j.custom_segment_id)}` : 'false'}`];
+  } else {
+    selects = [`SELECT * FROM ${table} WHERE journey_id = ${jid}`];
+  }
+  if (!selects.length) selects = [`SELECT * FROM ${table} WHERE false`];   // header-only file
+  const res = await exportTable(`${dir}${table}.csv.gz`, table, selects);
+  // Rows are never deleted from these tables, but late events (opens, unsubscribes) can still
+  // be inserted between the count and the COPY — so the copy may hold more, never fewer.
+  if (expected != null && res.rows < expected) throw new Error(`${table}: copied ${res.rows} < counted ${expected}`);
   return res;
 }
 
-const ARCHIVE_TABLES = ['journey_flows', 'custom_segments', 'journey_node_stats', 'unsubscribe_log', 'journey_entries',
-  'journey_events', 'email_send_log', 'whatsapp_send_log', 'sms_send_log'];
-const PER_NODE = new Set(['journey_events', 'email_send_log']);
+/** _columns.csv: the column names + types of every archived table, so the files read back typed. */
+async function writeColumns(dir: string): Promise<void> {
+  const sourceTables = [...ARCHIVE_TABLES, 'chathead_broadcasts', 'unified_contacts'];
+  const { rows } = await readOnly(c => c.query<{ table_name: string; ordinal_position: number; column_name: string; data_type: string }>(
+    `SELECT table_name, ordinal_position, column_name, data_type FROM information_schema.columns
+      WHERE table_schema = 'public' AND table_name = ANY($1) ORDER BY 1, 2`, [sourceTables]));
+  const contactType = Object.fromEntries(rows.filter(r => r.table_name === 'unified_contacts').map(r => [r.column_name, r.data_type]));
+  const out = rows.filter(r => r.table_name !== 'unified_contacts').map(r => [r.table_name, r.ordinal_position, r.column_name, r.data_type]);
+  CONTACT_COLUMNS.forEach(([col, as], i) => out.push(['journey_contacts', i + 1, as, contactType[col] || 'text']));
+  const csv = ['table_name,ordinal_position,column_name,data_type', ...out.map(r => r.map(csvCell).join(','))].join('\n') + '\n';
+  await s3().send(new PutObjectCommand({ Bucket: BUCKET(), Key: `${dir}_columns.csv`, Body: csv, ContentType: 'text/csv' }));
+}
+
+/**
+ * The stats job (JourneyStatsService) counts every channel since this archive version. A journey
+ * with WhatsApp/SMS/RCS steps is recounted just before its journey_node_stats is copied, so the
+ * archived numbers are not the old email-only ones. Writes journey_node_stats only — the same
+ * write the 30-minute stats job makes.
+ */
+async function recountStats(jid: number, log: (m: string) => void) {
+  const { refreshJourney } = await import('./JourneyStatsService.js');
+  const r = await refreshJourney(String(jid));
+  log(`  stats recounted for every channel (${r.nodes} step(s))`);
+}
 
 async function exportJourney(j: ArchiveJourney, lastSent: Date | string | undefined, emailCounts: NodeCount[], log: (m: string) => void): Promise<ArchiveManifest> {
   const started = Date.now();
@@ -347,35 +527,18 @@ async function exportJourney(j: ArchiveJourney, lastSent: Date | string | undefi
   const dir = `journeys/completed_month=${month}/journey_id=${jid}/`;
   const tables: Record<string, TableExport> = {};
 
-  for (const table of ARCHIVE_TABLES) {
-    let chunks: string[]; let expected: number | undefined;
-    if (PER_NODE.has(table)) {
-      const counts = table === 'email_send_log' ? emailCounts : await nodeCounts(table, jid);
-      chunks = counts.map(r => `journey_id = ${jid} AND ${r.node_id == null ? 'node_id IS NULL' : `node_id = ${lit(r.node_id)}`}`);
-      expected = counts.reduce((s, r) => s + r.n, 0);
-    } else if (table === 'custom_segments') {
-      chunks = [j.custom_segment_id ? `id = ${Number(j.custom_segment_id)}` : 'false'];
-    } else {
-      chunks = [`journey_id = ${jid}`];
-    }
-    if (!chunks.length) chunks = ['false'];                 // header-only file
-    const res = await exportTable(`${dir}${table}.csv.gz`, table, chunks);
-    // Rows are never deleted from these tables, but late events (opens, unsubscribes) can still
-    // be inserted between the count and the COPY — so the copy may hold more, never fewer.
-    if (expected != null && res.rows < expected) throw new Error(`${table}: copied ${res.rows} < counted ${expected}`);
+  if (nonEmailChannels(j.nodes).length) await recountStats(jid, log);
+  for (const table of [...ARCHIVE_TABLES, ...Object.keys(DERIVED_TABLES)]) {
+    const res = await exportOneTable(dir, table, j, emailCounts);
     tables[table] = res;
     log(`  ${table}: ${res.rows} rows, ${res.gz_bytes} bytes gz`);
   }
 
   const templatesRes = await exportEmailTemplates(j, dir);
   log(`  email templates: ${templatesRes.templates} template(s) for ${templatesRes.nodes} email node(s), ${templatesRes.gz_bytes} bytes gz`);
-
-  const { rows: cols } = await readOnly(c => c.query<{ table_name: string; ordinal_position: number; column_name: string; data_type: string }>(
-    `SELECT table_name, ordinal_position, column_name, data_type FROM information_schema.columns
-      WHERE table_schema = 'public' AND table_name = ANY($1) ORDER BY 1, 2`, [ARCHIVE_TABLES]));
-  const colsCsv = ['table_name,ordinal_position,column_name,data_type',
-    ...cols.map(r => [r.table_name, r.ordinal_position, r.column_name, r.data_type].map(csvCell).join(','))].join('\n') + '\n';
-  await s3().send(new PutObjectCommand({ Bucket: BUCKET(), Key: `${dir}_columns.csv`, Body: colsCsv, ContentType: 'text/csv' }));
+  const channelRes = await exportChannelMessages(j, dir);
+  if (channelRes.nodes) log(`  other channels: ${channelRes.nodes} step(s), ${channelRes.gz_bytes} bytes gz`);
+  await writeColumns(dir);
 
   const manifest: ArchiveManifest = {
     journey_id: jid,
@@ -386,12 +549,58 @@ async function exportJourney(j: ArchiveJourney, lastSent: Date | string | undefi
     completed_month: month,
     duration_ms: Date.now() - started,
     tables,
-    extras: { email_templates: templatesRes },
+    extras: { email_templates: templatesRes, channel_messages: channelRes, stats_all_channels: true },
   };
   await s3().send(new PutObjectCommand({
     Bucket: BUCKET(), Key: `${dir}manifest.json`, Body: JSON.stringify(manifest, null, 2), ContentType: 'application/json',
   }));
   return manifest;
+}
+
+/**
+ * Bring a journey archived by an older version up to date: add every file it lacks (contacts,
+ * WhatsApp counters, skip log, rankings, channel messages, email templates), recount + re-copy its
+ * step stats if it has non-email steps archived with email-only numbers, then rewrite _columns.csv
+ * and the manifest (row counts of the added tables + what was added when). Nothing already
+ * archived is copied again. Returns the files added (empty = already complete).
+ */
+async function backfillExtras(jid: number, entry: ArchivedEntry, log: (m: string) => void): Promise<string[]> {
+  const out = await s3().send(new GetObjectCommand({ Bucket: BUCKET(), Key: `${entry.dir}manifest.json` }));
+  if (!out.Body) throw new Error('manifest.json has no body');
+  const manifest = JSON.parse(await out.Body.transformToString()) as ArchiveManifest;
+  const { rows: [j] } = await readOnly(c => c.query<ArchiveJourney>(
+    'SELECT journey_id, name, nodes, edges, custom_segment_id, updated_at FROM journey_flows WHERE journey_id = $1', [jid]));
+  if (!j) throw new Error('journey no longer in journey_flows');
+
+  const missing = REQUIRED_FILES.filter(f => !entry.files.has(f));
+  const restats = !manifest.extras?.stats_all_channels && nonEmailChannels(j.nodes).length > 0;
+  const added: string[] = [];
+  manifest.extras = { ...(manifest.extras || {}) };
+  if (restats) {
+    await recountStats(jid, log);
+    manifest.tables.journey_node_stats = await exportOneTable(entry.dir, 'journey_node_stats', j);
+    added.push('journey_node_stats.csv.gz (recounted)');
+  }
+  for (const file of missing) {
+    if (file === '_columns.csv') continue;                   // rewritten below in every case
+    if (file === TEMPLATES_FILE) {
+      manifest.extras.email_templates = { ...await exportEmailTemplates(j, entry.dir), backfilled_at: new Date().toISOString() };
+    } else if (file === CHANNEL_FILE) {
+      manifest.extras.channel_messages = { ...await exportChannelMessages(j, entry.dir), backfilled_at: new Date().toISOString() };
+    } else {
+      const table = file.replace(/\.csv\.gz$/, '');
+      manifest.tables[table] = await exportOneTable(entry.dir, table, j);
+    }
+    added.push(file);
+  }
+  manifest.extras.stats_all_channels = true;
+  if (!added.length) return [];
+  await writeColumns(entry.dir);
+  manifest.extras.backfilled = [...(manifest.extras.backfilled || []), { at: new Date().toISOString(), files: added }];
+  await s3().send(new PutObjectCommand({
+    Bucket: BUCKET(), Key: `${entry.dir}manifest.json`, Body: JSON.stringify(manifest, null, 2), ContentType: 'application/json',
+  }));
+  return added;
 }
 
 let _running = false;
@@ -402,11 +611,11 @@ export const isArchiveRunning = () => _running;
  * Returns a summary; never throws for a single journey's failure (it is retried next run).
  */
 export async function runJourneyArchive(opts: ArchiveRunOptions = {}, log: (m: string) => void = (m) => console.log(`[JourneyArchive] ${m}`)): Promise<ArchiveRunSummary> {
-  if (_running) return { skipped: 'already running', archived: [], failed: [], tooRecent: [], tooBig: [], backedOff: [], wouldArchive: [], templatesBackfilled: [] };
+  if (_running) return { skipped: 'already running', archived: [], failed: [], tooRecent: [], tooBig: [], backedOff: [], wouldArchive: [], backfilled: [], unsupported: [] };
   _running = true;
   const cfg: ArchiveConfig & ArchiveRunOptions = { ...archiveConfig(), ...Object.fromEntries(Object.entries(opts).filter(([, v]) => v !== undefined)) };
   const started = Date.now();
-  const summary: ArchiveRunSummary = { dryRun: cfg.dryRun, minAgeDays: cfg.minAgeDays, archived: [], failed: [], tooRecent: [], tooBig: [], backedOff: [], wouldArchive: [], templatesBackfilled: [] };
+  const summary: ArchiveRunSummary = { dryRun: cfg.dryRun, minAgeDays: cfg.minAgeDays, archived: [], failed: [], tooRecent: [], tooBig: [], backedOff: [], wouldArchive: [], backfilled: [], unsupported: [] };
   try {
     const done = await archivedJourneys();
     let list = (await candidateJourneys(cfg)).filter(j => !done.has(Number(j.journey_id)));
@@ -421,6 +630,12 @@ export async function runJourneyArchive(opts: ArchiveRunOptions = {}, log: (m: s
       const failedAt = _failedAt.get(Number(j.journey_id));
       if (failedAt && !cfg.journeyId && Date.now() - failedAt < cfg.retryHours * 3600000) {
         summary.backedOff.push({ journey_id: j.journey_id, failed_at: new Date(failedAt).toISOString() });
+        continue;
+      }
+      const unsupported = unarchivableChannels(j.nodes);
+      if (unsupported.length) {
+        summary.unsupported.push({ journey_id: j.journey_id, channels: unsupported });
+        log(`skip #${j.journey_id} "${j.name}" — its ${unsupported.join(', ')} sends have no archived log (CHANNEL_SEND_LOGS)`);
         continue;
       }
       const t0 = Date.now();
@@ -457,28 +672,31 @@ export async function runJourneyArchive(opts: ArchiveRunOptions = {}, log: (m: s
       }
     }
 
-    // Journeys archived before the templates file existed (e.g. #267) get it added — small reads
-    // plus one per-node subject summary, within the same per-run limits.
-    const missing = [...done].filter(([id, v]) => !v.hasTemplates && (!cfg.journeyId || id === Number(cfg.journeyId)));
-    for (const [id, v] of missing) {
-      if (summary.templatesBackfilled.length >= cfg.maxPerRun) break;
-      if (Date.now() - started > cfg.maxMinutes * 60000) break;
-      if (cfg.dryRun) { log(`would add email templates to archived #${id}`); summary.templatesBackfilled.push({ journey_id: id, dryRun: true }); continue; }
+    // Journeys archived by an older version get the files they lack (contact snapshot, WhatsApp
+    // counters, channel messages, …) and, if they have non-email steps, recounted step stats.
+    // Nothing already archived is copied again. Its own per-run budget.
+    const behind = [...done].filter(([id, v]) => REQUIRED_FILES.some(f => !v.files.has(f)) && (!cfg.journeyId || id === Number(cfg.journeyId)));
+    summary.behind = behind.length;
+    for (const [id, v] of behind) {
+      if (summary.backfilled.length >= cfg.backfillPerRun) break;
+      if (Date.now() - started > cfg.maxMinutes * 60000) { log(`time budget of ${cfg.maxMinutes} min reached — back-fill stops`); break; }
+      const lacking = REQUIRED_FILES.filter(f => !v.files.has(f));
+      if (cfg.dryRun) { log(`would add to archived #${id}: ${lacking.join(', ')}`); summary.backfilled.push({ journey_id: id, dryRun: true, files: lacking }); continue; }
       try {
-        const r = await backfillEmailTemplates(id, v.dir);
-        summary.templatesBackfilled.push({ journey_id: id, templates: r.templates, nodes: r.nodes });
-        log(`✓ #${id} email templates added: ${r.templates} template(s), ${r.nodes} email node(s)`);
+        const files = await backfillExtras(id, v, log);
+        summary.backfilled.push({ journey_id: id, files });
+        log(`✓ #${id} brought up to date: ${files.join(', ') || 'nothing missing'}`);
       } catch (err) {
         const message = (err as Error).message;
-        summary.failed.push({ journey_id: id, error: `templates: ${message}` });
-        console.error(`[JourneyArchive] ✗ #${id} templates backfill failed: ${message} (retried next run)`);
+        summary.failed.push({ journey_id: id, error: `back-fill: ${message}` });
+        console.error(`[JourneyArchive] ✗ #${id} back-fill failed: ${message} (retried next run)`);
       }
     }
   } finally {
     _running = false;
     summary.seconds = Math.round((Date.now() - started) / 1000);
   }
-  log(`done in ${summary.seconds}s — archived ${summary.archived.length}, would archive ${summary.wouldArchive.length}, templates added ${summary.templatesBackfilled.length}, failed ${summary.failed.length}, too recent ${summary.tooRecent.length}, too big ${summary.tooBig.length}, backed off ${summary.backedOff.length}`);
+  log(`done in ${summary.seconds}s — archived ${summary.archived.length}, would archive ${summary.wouldArchive.length}, brought up to date ${summary.backfilled.length}, not archivable ${summary.unsupported.length}, failed ${summary.failed.length}, too recent ${summary.tooRecent.length}, too big ${summary.tooBig.length}, backed off ${summary.backedOff.length}`);
   return summary;
 }
 
@@ -517,7 +735,8 @@ ${section('Failed (tried again after the back-off)', s.failed.map(f => `#${escHt
 ${section('Skipped: over JOURNEY_ARCHIVE_MAX_EMAILS', s.tooBig.map(t => `#${escHtml(t.journey_id)}: ${t.emails.toLocaleString('en-US')} emails`))}
 ${section('Waiting after an earlier failure', s.backedOff.map(b => `#${escHtml(b.journey_id)} (failed ${escHtml(b.failed_at)})`))}
 ${section('Would archive (dry run)', s.wouldArchive.map(w => `#${escHtml(w.journey_id)} ${escHtml(w.name)}: ${w.emails.toLocaleString('en-US')} emails, last send ${isoDay(w.last_sent_at)}`))}
-${section('Email templates added', s.templatesBackfilled.map(t => `#${escHtml(t.journey_id)}`))}
+${section('Older archives brought up to date', s.backfilled.map(b => `#${escHtml(b.journey_id)}: ${escHtml(b.files.join(', '))}`))}
+${section('Not archived: a channel whose sends are not archived', s.unsupported.map(u => `#${escHtml(u.journey_id)}: ${escHtml(u.channels.join(', '))}`))}
 <p style="margin:22px 0 0;font:11px Arial,sans-serif;color:#888;">Rayna data pipeline · internal report</p>
 </body></html>`;
   return { subject, html, ok };
@@ -550,7 +769,7 @@ export async function runJourneyArchiveWithReport(): Promise<void> {
     summary = await runJourneyArchive();
   } catch (err) {
     console.error('[Cron:JourneyArchive] Error:', (err as Error).message);
-    summary = { skipped: `crashed: ${(err as Error).message}`, archived: [], failed: [], tooRecent: [], tooBig: [], backedOff: [], wouldArchive: [], templatesBackfilled: [] };
+    summary = { skipped: `crashed: ${(err as Error).message}`, archived: [], failed: [], tooRecent: [], tooBig: [], backedOff: [], wouldArchive: [], backfilled: [], unsupported: [] };
   }
   await sendArchiveReport(summary);
 }

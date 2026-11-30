@@ -64,7 +64,7 @@ ALTER TABLE giveaway_affiliate_events
 -- Anything not mapped above (the full coupon/commission/link/cardOffer objects, userTenantId)
 -- is still preserved verbatim in the existing raw_payload jsonb column.
 
-CREATE INDEX IF NOT EXISTS idx_gae_source      ON giveaway_affiliate_events (source);
+-- idx_gae_source (source) removed in 121: idx_gae_source_type starts with source.
 CREATE INDEX IF NOT EXISTS idx_gae_source_type ON giveaway_affiliate_events (source, type);
 
 -- Indexes follow the rename automatically but keep their old names; rename for clarity.

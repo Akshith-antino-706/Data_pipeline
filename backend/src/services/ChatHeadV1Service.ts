@@ -130,8 +130,9 @@ export class ChatHeadV1Service {
     const raw = (await res.text()).replace(/^\uFEFF/, '');
     // ChatHead's PHP can prepend deprecation notices — take the JSON object out of the body.
     const start = raw.indexOf('{'), end = raw.lastIndexOf('}');
-    let j: { status?: string; msg?: string; data?: Record<string, unknown> } | null = null;
-    try { j = start >= 0 && end > start ? JSON.parse(raw.slice(start, end + 1)) : null; } catch { j = null; }
+    type TemplateGetResponse = { status?: string; msg?: string; data?: Record<string, unknown> };
+    let j: TemplateGetResponse | null = null;
+    try { j = start >= 0 && end > start ? JSON.parse(raw.slice(start, end + 1)) as TemplateGetResponse : null; } catch { j = null; }
     if (j?.status !== 'success' || !j.data) {
       throw new Error(`templates/get ${key}: ${j?.msg || `unexpected response (HTTP ${res.status})`}`);
     }
@@ -167,8 +168,9 @@ export class ChatHeadV1Service {
       const body = (await res.text()).replace(/^\uFEFF/, '');
       if (!body.trim()) return { ok: false, error: 'empty_response' };
       const start = body.indexOf('{'), end = body.lastIndexOf('}');
-      let j: { status?: string; msg?: string; data?: { message_id?: string } } | null = null;
-      try { j = start >= 0 && end > start ? JSON.parse(body.slice(start, end + 1)) : null; } catch { j = null; }
+      type SingleSendResponse = { status?: string; msg?: string; data?: { message_id?: string } };
+      let j: SingleSendResponse | null = null;
+      try { j = start >= 0 && end > start ? JSON.parse(body.slice(start, end + 1)) as SingleSendResponse : null; } catch { j = null; }
       if (!j) return { ok: false, error: `unparseable:${body.slice(0, 120)}` };
       if (j.status === 'success') return { ok: true, wamid: j.data?.message_id || null };
       return { ok: false, error: j.msg || 'send_failed' };

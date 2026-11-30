@@ -24,8 +24,8 @@ CREATE TABLE IF NOT EXISTS email_send_log (
 
 CREATE INDEX IF NOT EXISTS idx_esl_unified_id   ON email_send_log(unified_id) WHERE unified_id IS NOT NULL;
 CREATE INDEX IF NOT EXISTS idx_esl_email        ON email_send_log(LOWER(email));
-CREATE INDEX IF NOT EXISTS idx_esl_status       ON email_send_log(status);
+-- idx_esl_status (status) replaced in 121 by idx_esl_failed_queued_created (created_at) WHERE status IN ('failed','queued').
 CREATE INDEX IF NOT EXISTS idx_esl_sent_at      ON email_send_log(sent_at DESC NULLS LAST);
 CREATE INDEX IF NOT EXISTS idx_esl_external_id  ON email_send_log(external_id) WHERE external_id IS NOT NULL;
-CREATE INDEX IF NOT EXISTS idx_esl_day_number   ON email_send_log(day_number) WHERE day_number IS NOT NULL;
+-- idx_esl_day_number removed in 121: only the retired Day 1-7 report read it.
 CREATE INDEX IF NOT EXISTS idx_esl_source       ON email_send_log(source);

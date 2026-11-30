@@ -350,7 +350,7 @@ CREATE TABLE IF NOT EXISTS journey_entries (
 
 CREATE INDEX IF NOT EXISTS idx_journey_entries_journey ON journey_entries (journey_id);
 CREATE INDEX IF NOT EXISTS idx_journey_entries_customer ON journey_entries (customer_id);
-CREATE INDEX IF NOT EXISTS idx_journey_entries_status ON journey_entries (status);
+-- idx_journey_entries_status (status) removed in 121: unused; status queries use idx_je_journey_status_node.
 
 -- ══════════════════════════════════════════════════════════════
 -- TABLE 10: journey_events (Event log per customer per journey)
@@ -366,7 +366,7 @@ CREATE TABLE IF NOT EXISTS journey_events (
 );
 
 CREATE INDEX IF NOT EXISTS idx_journey_events_entry ON journey_events (entry_id);
-CREATE INDEX IF NOT EXISTS idx_journey_events_type ON journey_events (event_type);
+-- idx_journey_events_type (event_type) removed in 121: unused; event queries use idx_jev_entry_type / idx_jev_journey_node_type.
 
 -- ══════════════════════════════════════════════════════════════
 -- TABLE 11: conversion_tracking

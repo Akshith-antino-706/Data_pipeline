@@ -125,6 +125,46 @@ export async function refreshJourney(journeyId: string) {
     GROUP BY node_id
   `, [journeyId]);
 
+  // ── Other channels (only queried when the journey has such a step) ──
+  // Same columns as email: entries/sent/failed per step, plus what each channel can report.
+  //   WhatsApp: sends from whatsapp_send_log; delivered / opened(read) / clicked from the ChatHead
+  //             broadcast counters (joined on external_id, as the detail page does).
+  //   SMS:      sends + delivered from sms_send_log.   RCS: sends from journey_events (channel 'rcs').
+  const usesChannel = (c: string) => nodeDefs.some((n: StatsNodeDef) => n.type === 'action' && String(n.data?.channel || '').toLowerCase() === c);
+  const todayFilter = `(COALESCE(sent_at, created_at) AT TIME ZONE 'Asia/Dubai')::date = (NOW() AT TIME ZONE 'Asia/Dubai')::date`;
+  const channelBase = (table: string) => db.query<U2NodeCountRow<'entries' | 'sent' | 'failed' | 'sends_today' | 'delivered'>>(`
+    SELECT node_id,
+      COUNT(DISTINCT unified_id)                                                  AS entries,
+      COUNT(DISTINCT unified_id) FILTER (WHERE status NOT IN ('failed','queued')) AS sent,
+      COUNT(DISTINCT unified_id) FILTER (WHERE status = 'failed')                 AS failed,
+      COUNT(*) FILTER (WHERE ${todayFilter})                                      AS sends_today,
+      COUNT(DISTINCT unified_id) FILTER (WHERE delivered_at IS NOT NULL)          AS delivered
+    FROM ${table}
+    WHERE journey_id = $1 AND node_id IS NOT NULL
+    GROUP BY node_id
+  `, [journeyId]);
+  const waRows = usesChannel('whatsapp') ? (await channelBase('whatsapp_send_log')).rows : [];
+  const { rows: waEngRows } = usesChannel('whatsapp') ? await db.query<U2NodeCountRow<'delivered' | 'opened' | 'clicked'>>(`
+    SELECT b.node_id,
+      COALESCE(SUM(cb.delivered_count), 0) AS delivered,
+      COALESCE(SUM(cb.opened_count), 0)    AS opened,
+      COALESCE(SUM(cb.clicked_count), 0)   AS clicked
+    FROM (SELECT DISTINCT node_id, external_id FROM whatsapp_send_log
+           WHERE journey_id = $1 AND node_id IS NOT NULL AND external_id IS NOT NULL) b
+    JOIN chathead_broadcasts cb ON cb.chathead_broadcast_id::text = b.external_id
+    GROUP BY b.node_id
+  `, [journeyId]) : { rows: [] };
+  const smsRows = usesChannel('sms') ? (await channelBase('sms_send_log')).rows : [];
+  const { rows: rcsRows } = usesChannel('rcs') ? await db.query<U2NodeCountRow<'entries' | 'sent' | 'failed'>>(`
+    SELECT node_id,
+      COUNT(DISTINCT entry_id) FILTER (WHERE event_type IN ('action_sent','action_failed')) AS entries,
+      COUNT(DISTINCT entry_id) FILTER (WHERE event_type = 'action_sent')                    AS sent,
+      COUNT(DISTINCT entry_id) FILTER (WHERE event_type = 'action_failed')                  AS failed
+    FROM journey_events
+    WHERE journey_id = $1 AND node_id IS NOT NULL AND channel = 'rcs'
+    GROUP BY node_id
+  `, [journeyId]) : { rows: [] };
+
   // ── Per-node CURRENT entry distribution (active / waiting / completed / exited) ──
   // This is the GROUP BY getById() used to run LIVE over journey_entries on every
   // detail-page load (scales with snapshot size). Precomputing it here — off the
@@ -201,6 +241,13 @@ export async function refreshJourney(journeyId: string) {
   for (const r of sesRows)    { const n = ensure(r.node_id); n.delivered = +r.delivered||0; n.bounced = +r.bounced||0; }
   for (const r of gtmRows)    { ensure(r.node_id).gtm_events = +r.gtm_events||0; }
   for (const r of unsubRows)  { ensure(r.node_id).unsubscribed = +r.unsubscribed||0; }
+  // Other channels add to the same columns (a step sends on one channel, so these never overlap email).
+  for (const r of [...waRows, ...smsRows]) {
+    const n = ensure(r.node_id);
+    n.entries += +r.entries||0; n.sent += +r.sent||0; n.failed += +r.failed||0; n.sends_today += +r.sends_today||0; n.delivered += +r.delivered||0;
+  }
+  for (const r of waEngRows)  { const n = ensure(r.node_id); n.delivered = +r.delivered||0; n.opened += +r.opened||0; n.clicked += +r.clicked||0; }
+  for (const r of rcsRows)    { const n = ensure(r.node_id); n.entries += +r.entries||0; n.sent += +r.sent||0; n.failed += +r.failed||0; }
   for (const r of distRows)   {
     if (!r.node_id) continue;
     const n = ensure(r.node_id);

@@ -10,6 +10,10 @@ import {
   archiveTableRow, archiveTablePage, archiveNodeRows, archiveDayStats, archiveTableCsv, csvRecords, filterArchiveRows, sortArchiveRows,
 } from '../services/JourneyArchiveTableService.js';
 import type { ArchiveTableQuery, ArchiveTableRow, DayStats } from '../services/JourneyArchiveTableService.js';
+import {
+  archiveActivity, archiveCampaign, archiveDetail, archiveEntriesIndex, archiveEntriesPage, archiveGaps, archiveWhatsAppByNode, columnTypes, typedRow,
+} from '../services/JourneyArchiveDetailService.js';
+import type { ContactSource, EntriesIndex } from '../services/JourneyArchiveDetailService.js';
 const router = Router();
 
 type CsvRow = Record<string, string | null>;
@@ -20,7 +24,7 @@ interface ManifestRef { key: string; month: string; journeyId: number }
 /** manifest.json written by JourneyArchiveService (only the fields read here). */
 interface ArchiveManifestDoc {
   tables?: Record<string, unknown>;
-  extras?: { email_templates?: unknown };
+  extras?: { email_templates?: unknown; channel_messages?: unknown };
   [k: string]: unknown;
 }
 
@@ -37,6 +41,8 @@ interface ArchivedJourneyView {
   };
   summary: Stat | null;
   nodes: Stat[];
+  /** The whole archived journey_flows row (every column, as CSV text) — the detail copy needs all of it. */
+  flowRow: CsvRow;
 }
 
 /** email_templates.json.gz written by JourneyArchiveService.exportEmailTemplates. */
@@ -61,7 +67,11 @@ const DOWNLOAD_TTL = 900;                 // signed links valid 15 min
 const CACHE_TTL_MS = 10 * 60 * 1000;      // archives are immutable; list refreshes every 10 min
 
 let _s3: S3Client | undefined;
-const s3 = (): S3Client => (_s3 ||= new S3Client({ region: process.env.ARCHIVE_S3_REGION || 'eu-north-1' }));
+// Timeouts so a dropped S3 connection errors instead of leaving a download waiting forever.
+const s3 = (): S3Client => (_s3 ||= new S3Client({
+  region: process.env.ARCHIVE_S3_REGION || 'eu-north-1',
+  requestHandler: { connectionTimeout: 10_000, socketTimeout: 60_000 },
+}));
 
 const cache = new Map<string, { at: number; value: unknown }>();
 async function memo<T>(key: string, fn: () => Promise<T>): Promise<T> {
@@ -155,6 +165,7 @@ async function loadJourney({ key, month, journeyId }: ManifestRef): Promise<Arch
     },
     summary: stats.find(s => s.node_id === '__ALL__') || null,
     nodes: stats.filter(s => s.node_id !== '__ALL__'),
+    flowRow: flow,
   };
 }
 
@@ -175,7 +186,12 @@ const tableRows = (): Promise<ArchiveTableRow[]> => memo('table-rows', async () 
 async function streamCsv(key: string) {
   const out = await s3().send(new GetObjectCommand({ Bucket: BUCKET, Key: key }));
   if (!out.Body) throw new Error(`${key}: empty S3 object`);
-  return csvRecords((out.Body as Readable).pipe(zlib.createGunzip()));
+  // pipe() does not forward errors: without this, a download that breaks midway leaves the
+  // gunzip stream (and whoever reads it) waiting for data that never comes.
+  const body = out.Body as Readable;
+  const gunzip = zlib.createGunzip();
+  body.on('error', err => gunzip.destroy(err));
+  return csvRecords(body.pipe(gunzip));
 }
 
 // Per-day step numbers, worked out once per journey from its archived send log (archives never
@@ -197,6 +213,79 @@ function getDayStats(j: ArchivedJourneyView): Promise<DayStats> {
   if (dayStatsCache.size > DAY_STATS_MAX) dayStatsCache.delete(dayStatsCache.keys().next().value as string);
   return p;
 }
+
+const getTemplatesDoc = (j: ArchivedJourneyView): Promise<TemplatesDoc | null> => memo(`templates:${j.journey_id}:${j.completed_month}`,
+  () => getObject(`${j.dir}email_templates.json.gz`).then(t => JSON.parse(t) as TemplatesDoc).catch(() => null));
+
+/** Rows archived for a table (0 when the table is not in this archive). */
+const archivedRows = (j: ArchivedJourneyView, t: string) => Number((j.manifest.tables?.[t] as { rows?: unknown } | undefined)?.rows) || 0;
+const smallCsv = (j: ArchivedJourneyView, t: string) => (archivedRows(j, t) ? getObject(`${j.dir}${t}.csv.gz`).catch(() => '') : Promise.resolve(''));
+
+/** The live detail page's GET /journeys/:id + /campaign-analytics, rebuilt from the archive's small files. */
+const getArchiveDetail = (j: ArchivedJourneyView) => memo(`detail:${j.journey_id}:${j.completed_month}`, async () => {
+  const [colsText, segText, unsubText, rankingText, skipText, waText, broadcastText, templates] = await Promise.all([
+    getObject(`${j.dir}_columns.csv`).catch(() => ''),
+    smallCsv(j, 'custom_segments'), smallCsv(j, 'unsubscribe_log'), smallCsv(j, 'journey_node_rankings'), smallCsv(j, 'journey_skip_log'),
+    // WhatsApp steps: the send log + ChatHead counters give the step numbers, as on the live page.
+    smallCsv(j, 'whatsapp_send_log'), smallCsv(j, 'chathead_broadcasts'),
+    getTemplatesDoc(j),
+  ]);
+  const flow = typedRow(j.flowRow, columnTypes(parseCsv(colsText), 'journey_flows'));
+  const stats: Stat[] = [...(j.summary ? [j.summary] : []), ...j.nodes];
+  const segment = parseCsv(segText)[0];
+  return {
+    detail: archiveDetail({ flow, stats, unsubRows: parseCsv(unsubText), customSegmentName: segment?.name ?? null, rankingRows: parseCsv(rankingText) }),
+    campaign: archiveCampaign({
+      flow, stats, botWindowSec: parseInt(process.env.BOT_ENGAGEMENT_WINDOW_SEC || '15', 10),
+      whatsappByNode: archiveWhatsAppByNode(parseCsv(waText), parseCsv(broadcastText)),
+    }),
+    templates: templates?.templates || {},
+    skipRows: parseCsv(skipText),
+    gaps: archiveGaps(j.manifest.tables || {}, j.manifest.extras as Record<string, unknown> | undefined),
+    flow,
+  };
+});
+
+// The heavy parts (timeline / not-sent from journey_events, the people list from journey_entries)
+// stream the big archived CSVs once per journey and stay in memory; capped low because a big
+// journey's people index is ~50-100 MB.
+const HEAVY_MAX = 2;
+const HEAVY_TIMEOUT_MS = 10 * 60 * 1000;
+function capped<T>(cache: Map<string, Promise<T>>, key: string, load: () => Promise<T>): Promise<T> {
+  const hit = cache.get(key);
+  if (hit) return hit;
+  // A load that fails or runs past the limit is dropped from the cache, so the next request retries.
+  let timer: NodeJS.Timeout | undefined;
+  const p = Promise.race([
+    load(),
+    new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error('Reading this journey from the archive took too long — try again')), HEAVY_TIMEOUT_MS); timer.unref(); }),
+  ]).finally(() => clearTimeout(timer));
+  p.catch(() => { if (cache.get(key) === p) cache.delete(key); });
+  cache.set(key, p);
+  if (cache.size > HEAVY_MAX) cache.delete(cache.keys().next().value as string);
+  return p;
+}
+const activityCache = new Map<string, Promise<Awaited<ReturnType<typeof archiveActivity>>>>();
+const entriesCache = new Map<string, Promise<EntriesIndex>>();
+const getActivity = (j: ArchivedJourneyView) => capped(activityCache, `${j.journey_id}:${j.completed_month}`, async () => {
+  const [{ flow, skipRows }, { default: JourneyService }] = await Promise.all([getArchiveDetail(j), import('../services/JourneyService.js')]);
+  const events = await streamCsv(`${j.dir}journey_events.csv.gz`);
+  return archiveActivity({ events, flow, skipRows, calcNextFireAt: (node, from) => JourneyService.calculateNextFireAt(node as never, from) as Date | null });
+});
+const getEntriesIndex = (j: ArchivedJourneyView) => capped(entriesCache, `${j.journey_id}:${j.completed_month}`, async () => {
+  const tables = j.manifest.tables || {};
+  const expected = Number((tables.journey_entries as { rows?: unknown } | undefined)?.rows) || 0;
+  const entries = await streamCsv(`${j.dir}journey_entries.csv.gz`);
+  // Contact details, best first: the contact snapshot; then each channel's send log. The (big)
+  // email log is only read when there is no snapshot — the snapshot already has every email.
+  const open = (t: string): ContactSource => () => streamCsv(`${j.dir}${t}.csv.gz`);
+  const sources: ContactSource[] = [];
+  const hasContacts = Object.hasOwn(tables, 'journey_contacts');
+  if (hasContacts) sources.push(open('journey_contacts'));
+  if (!hasContacts && archivedRows(j, 'email_send_log')) sources.push(open('email_send_log'));
+  for (const t of ['whatsapp_send_log', 'sms_send_log']) if (archivedRows(j, t)) sources.push(open(t));
+  return archiveEntriesIndex(entries, sources, expected);
+});
 
 async function findRef(journeyId: number): Promise<ManifestRef | null> {
   const refs = await memo('manifests', listManifests);
@@ -236,9 +325,18 @@ router.get('/', async (req, res, next) => {
     res.json({
       success: true,
       data: journeys
-        .map(({ flow, nodes: _n, dir: _d, ...j }) => ({ ...j, name: flow.name, status: flow.status, journey_type: flow.journey_type }))
+        .map(({ flow, nodes: _n, dir: _d, flowRow: _r, ...j }) => ({ ...j, name: flow.name, status: flow.status, journey_type: flow.journey_type }))
         .sort((a, b) => b.completed_month.localeCompare(a.completed_month) || b.journey_id - a.journey_id),
     });
+  } catch (err) { next(err); }
+});
+
+// Ids of every archived journey (from the cached manifest list — no journey files read). The
+// Journeys list uses it to mark completed journeys that have an archive copy.
+router.get('/ids', async (_req, res, next) => {
+  try {
+    const refs = await memo('manifests', listManifests);
+    res.json({ success: true, data: [...new Set(refs.map(r => r.journeyId))].sort((a, b) => a - b) });
   } catch (err) { next(err); }
 });
 
@@ -279,12 +377,55 @@ router.get('/:id/nodes', async (req, res, next) => {
   } catch (err) { next(err); }
 });
 
+// ── The journey detail page, from the archive (Journey Archive → /journeys/archive/:id) ──
+// Each returns the same shape as the live endpoint it stands in for, so the same screen renders.
+
+const refOr404 = async (req: Request, res: Response) => {
+  const ref = await findRef(parseInt(String(req.params.id)));
+  if (!ref) { res.status(404).json({ success: false, error: 'Journey not found in archive' }); return null; }
+  return getJourney(ref);
+};
+
+// GET /journeys/:id + /campaign-analytics + the archived email templates (small files only).
+router.get('/:id/detail', async (req, res, next) => {
+  try {
+    const j = await refOr404(req, res);
+    if (!j) return;
+    const { detail, campaign, templates, gaps } = await getArchiveDetail(j);
+    res.json({ success: true, data: { detail, campaign, templates, archived_at: j.manifest.exported_at ?? null, missing: gaps } });
+    // Start reading the people list now, so it is usually ready by the time People is opened.
+    getEntriesIndex(j).catch(err => console.warn(`[journey-archive] people list for #${j.journey_id} failed: ${(err as Error).message}`));
+  } catch (err) { next(err); }
+});
+
+// GET /journeys/:id/timeline + /not-sent — reads the archived journey_events once per journey.
+router.get('/:id/activity', async (req, res, next) => {
+  try {
+    const j = await refOr404(req, res);
+    if (!j) return;
+    res.json({ success: true, data: await getActivity(j) });
+  } catch (err) { next(err); }
+});
+
+// GET /journeys/:id/entries — the people list; same params (page, limit, status, q).
+router.get('/:id/entries', async (req, res, next) => {
+  try {
+    const j = await refOr404(req, res);
+    if (!j) return;
+    const ix = await getEntriesIndex(j);
+    const q = req.query as Record<string, string | undefined>;
+    res.json(archiveEntriesPage(ix, {
+      page: parseInt(q.page || '') || 1, limit: Math.min(200, parseInt(q.limit || '') || 50), status: q.status || undefined, q: q.q || undefined,
+    }));
+  } catch (err) { next(err); }
+});
+
 // One archived journey: flow (nodes/edges), manifest, journey + per-node stats.
 router.get('/:id', async (req, res, next) => {
   try {
     const ref = await findRef(parseInt(req.params.id));
     if (!ref) return res.status(404).json({ success: false, error: 'Journey not found in archive' });
-    const { dir: _d, ...j } = await getJourney(ref);
+    const { dir: _d, flowRow: _r, ...j } = await getJourney(ref);
     res.json({ success: true, data: { ...j, has_templates: !!j.manifest?.extras?.email_templates } });
   } catch (err) { next(err); }
 });
@@ -303,6 +444,22 @@ router.get('/:id/nodes/:nodeId/email', async (req, res, next) => {
     if (!node) return res.status(404).json({ success: false, error: 'Not an email node of this journey' });
     const template = node.template_id ? doc.templates?.[String(node.template_id)] || null : null;
     res.json({ success: true, data: { node_id: req.params.nodeId, ...node, template, archived_at: doc.exported_at } });
+  } catch (err) { next(err); }
+});
+
+// What a WhatsApp / SMS / RCS step sent (template, a sent preview, counts and send dates), from
+// channel_messages.json.gz — the non-email counterpart of /nodes/:nodeId/email.
+router.get('/:id/nodes/:nodeId/message', async (req, res, next) => {
+  try {
+    const ref = await findRef(parseInt(req.params.id));
+    if (!ref) return res.status(404).json({ success: false, error: 'Journey not found in archive' });
+    const j = await getJourney(ref);
+    const doc = await memo(`channel-messages:${ref.journeyId}:${ref.month}`,
+      () => getObject(`${j.dir}channel_messages.json.gz`).then(t => JSON.parse(t) as { exported_at?: string; nodes?: Record<string, unknown> }).catch(() => null));
+    if (!doc) return res.status(404).json({ success: false, error: 'Messages for this journey are not archived yet (added by the nightly back-fill)' });
+    const node = doc.nodes?.[req.params.nodeId];
+    if (!node) return res.status(404).json({ success: false, error: 'Not a WhatsApp, SMS or RCS step of this journey' });
+    res.json({ success: true, data: { node_id: req.params.nodeId, ...node, archived_at: doc.exported_at ?? null } });
   } catch (err) { next(err); }
 });
 
