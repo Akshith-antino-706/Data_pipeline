@@ -15,6 +15,7 @@ const { mockQuery, outbound, ch, deliv } = vi.hoisted(() => ({
     sendBroadcast: vi.fn<(o: Record<string, unknown>) => Promise<Record<string, unknown>>>(),
     buildAndSaveDataFile: vi.fn<(c: unknown[], f: string) => Promise<{ id: number; filename: string }>>(),
     uploadDataFile: vi.fn<(f: unknown) => Promise<{ ok: boolean }>>(),
+    fetchTemplateDetails: vi.fn<(id: string) => Promise<Record<string, unknown>>>(),
   },
   deliv: {
     syncBroadcast: vi.fn<(id: string) => Promise<unknown>>(),
@@ -94,6 +95,19 @@ describe('lookups', () => {
   it('preview returns HTML content', async () => {
     outbound.mockResolvedValue(new Response('<p>Hi</p>'));
     expect((await call('/templates/7/preview')).body.data).toEqual({ content: '<p>Hi</p>', bytes: 9 });
+  });
+  it('details returns the normalised templates/get result', async () => {
+    ch.fetchTemplateDetails.mockResolvedValueOnce({ id: 1503, formate: 'carousel', cards: [] });
+    const r = await call('/templates/1503/details');
+    expect(r.body).toEqual({ success: true, data: { id: 1503, formate: 'carousel', cards: [] } });
+    expect(ch.fetchTemplateDetails).toHaveBeenLastCalledWith('1503');
+  });
+  it('details: non-numeric id → 400; ChatHead failure → 502', async () => {
+    expect((await call('/templates/abc/details')).status).toBe(400);
+    ch.fetchTemplateDetails.mockRejectedValueOnce(new Error('templates/get 9: Template not found'));
+    const r = await call('/templates/9/details');
+    expect(r.status).toBe(502);
+    expect(r.body).toEqual({ success: false, error: 'templates/get 9: Template not found' });
   });
 });
 

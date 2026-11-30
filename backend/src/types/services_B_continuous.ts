@@ -1,6 +1,7 @@
 import type { GtmJourneyFlowRow } from './servicesGtmJourney.js';
 /** Types for ContinuousJourneyService (continuous GTM journey engine). */
 import type { JourneyNode } from './queueJobs.js';
+import type { WaCardOverride } from './servicesChatHead.js';
 
 export interface ContinuousEnterInput {
   journeyId: number | string;
@@ -40,6 +41,9 @@ export interface ContinuousWaNode extends JourneyNode {
     waTemplateId?: string | number;
     waChannelName?: string;
     waTemplateName?: string;
+    waTemplateFormat?: string | null;
+    waCards?: (WaCardOverride | null)[] | null;
+    waSendMode?: string | null;
     [key: string]: unknown;
   };
 }

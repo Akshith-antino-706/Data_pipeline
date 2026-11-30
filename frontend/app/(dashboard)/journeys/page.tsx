@@ -16,12 +16,13 @@ import {
   getWhatsAppChannels, getWhatsAppTemplates, getJourneySnapshotStatus, getJourneyNotSent
 } from '@/lib/api';
 import WhatsAppTemplatePicker from './WhatsAppTemplatePicker';
+import WaCarouselCards from './WaCarouselCards';
 import RcsTemplatePicker from './RcsTemplatePicker';
 import JourneyList, { useJourneyListState } from './JourneyList';
 import type { JourneyListMeta } from './JourneyList';
 import JourneyWizard from './JourneyWizard';
 import { ScheduledStartCountdown, useLiveNow } from './LiveClocks';
-import NodeEditor, { WaDataModePicker } from './NodeEditor';
+import NodeEditor, { WaDataModePicker, WaSendModePicker, WA_SINGLE_SEND_CHANNELS } from './NodeEditor';
 import { JourneyDetailOverview, JourneyDetailSkeleton, isDetailSection } from './JourneyDetail';
 import type { DetailSection } from './JourneyDetail';
 import styles from './JourneyDetail.module.css';
@@ -1273,6 +1274,12 @@ export default function Journeys() {
     // Fixed journeys only — see the ".data file contents" picker. Null on every node
     // saved before this option existed, which the sender reads as 'with_values'.
     waDataMode:     form?.waDataMode     ?? null,
+    // Carousel: the format seen when the template was picked + per-card overrides. The sender
+    // re-reads the template from ChatHead, so these are a fallback and the user's overrides only.
+    waTemplateFormat: form?.waTemplateFormat ?? null,
+    waCards:          form?.waCards          ?? null,
+    // 'single' → one ChatHead single-send per contact; null/'broadcast' → today's broadcast.
+    waSendMode:       form?.waSendMode       ?? null,
   });
 
   // Find template for a given action node
@@ -1330,6 +1337,9 @@ export default function Journeys() {
       // Nodes saved before this option existed have no waDataMode; show them as 'with_values',
       // which is exactly what the sender does with a null.
       waDataMode: d.waDataMode ?? 'with_values',
+      waTemplateFormat: d.waTemplateFormat ?? null,
+      waCards: d.waCards ?? null,
+      waSendMode: d.waSendMode ?? 'broadcast',
       // RCS metadata (so the picker re-selects the saved templateCode)
       rcsTemplateCode: d.rcsTemplateCode ?? (ch === 'rcs' ? (d.templateId as string || null) : null),
       rcsTemplateName: d.rcsTemplateName ?? null,
@@ -3428,10 +3438,16 @@ export default function Journeys() {
                       <div>
                         <WhatsAppTemplatePicker
                           value={{ waChannelId: nodeForm.waChannelId, waTemplateId: nodeForm.whatsappTemplateId }}
-                          onChange={m => setNodeForm(f => ({ ...f, waChannelId: m.waChannelId, waChannelName: m.waChannelName, whatsappTemplateId: m.waTemplateId, waTemplateId: m.waTemplateId, waTemplateName: m.waTemplateName, templateVariables: {} }))}
+                          onChange={m => setNodeForm(f => ({ ...f, waChannelId: m.waChannelId, waChannelName: m.waChannelName, whatsappTemplateId: m.waTemplateId, waTemplateId: m.waTemplateId, waTemplateName: m.waTemplateName, waTemplateFormat: m.waTemplateFormat, waCards: null, templateVariables: {},
+                            ...(f.waSendMode === 'single' && !WA_SINGLE_SEND_CHANNELS.includes(String(m.waChannelId)) ? { waSendMode: 'broadcast' as const } : {}) }))}
                         />
+                        <WaCarouselCards templateId={nodeForm.whatsappTemplateId} value={nodeForm.waCards}
+                          onChange={cards => setNodeForm(f => ({ ...f, waCards: cards }))}
+                          onFormat={fmt => setNodeForm(f => (f.waTemplateFormat === fmt ? f : { ...f, waTemplateFormat: fmt }))} />
+                        <WaSendModePicker value={nodeForm.waSendMode} channelId={nodeForm.waChannelId}
+                          onChange={v => setNodeForm(f => ({ ...f, waSendMode: v }))} />
 
-                        {detail?.journey_type !== 'gtm' && (
+                        {detail?.journey_type !== 'gtm' && nodeForm.waTemplateFormat !== 'carousel' && nodeForm.waSendMode !== 'single' && (
                           <WaDataModePicker value={nodeForm.waDataMode} onChange={v => setNodeForm(f => ({ ...f, waDataMode: v }))} />
                         )}
 

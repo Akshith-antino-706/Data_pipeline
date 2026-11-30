@@ -3,6 +3,7 @@
  * (src/services/queue/index.ts + workers.ts).
  */
 import type { JobsOptions, Queue, Worker } from 'bullmq';
+import type { WaCardOverride } from './servicesChatHead.js';
 
 /** Channel keys accepted by getQueue / enqueueBatch / pauseQueue etc. */
 export type QueueChannel = 'email' | 'whatsapp' | 'sms' | 'rcs' | 'welcome' | 'gtmJourney';
@@ -40,6 +41,12 @@ export interface JourneySendJobData {
   waTemplateName?: string | null;
   /** WhatsApp .data record contents (fixed journeys): 'without_values' → id/d/name/img only; null → full set. */
   waDataMode?: string | null;
+  /** 'carousel' | 'standard' — what the editor saw when the template was picked (templates/list formate). */
+  waTemplateFormat?: string | null;
+  /** Carousel per-card overrides (index = card): image URL and url_dynamic suffixes. Empty → the template's own. */
+  waCards?: (WaCardOverride | null)[] | null;
+  /** 'broadcast' (default, also when absent) | 'single' — one ChatHead single-send per contact (WA_JOURNEY_SINGLE_SEND). */
+  waSendMode?: string | null;
   rcsTemplateCode?: string | null;
   rcsTemplateName?: string | null;
   rcsCustomParams?: Record<string, string> | null;

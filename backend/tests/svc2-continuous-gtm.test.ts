@@ -25,6 +25,10 @@ const m = vi.hoisted(() => ({
   skipRecord: vi.fn(),
   segRows: vi.fn<(j: unknown) => Promise<{ sql: string; params: unknown[] } | null>>(),
   liquidRender: vi.fn<(tpl: string, vars: Record<string, unknown>) => Promise<string>>(),
+  plan: vi.fn<(a: Record<string, unknown>) => Promise<Record<string, unknown>>>(),
+  planSingle: vi.fn<(a: Record<string, unknown>) => Promise<Record<string, unknown>>>(),
+  isSingle: vi.fn<(mode: unknown) => boolean>(),
+  sendSingle: vi.fn<(a: Record<string, unknown>) => Promise<Record<string, unknown>>>(),
 }));
 
 vi.mock('../src/config/database.js', () => ({ default: { query: m.query }, query: m.query, transaction: vi.fn() }));
@@ -33,7 +37,7 @@ vi.mock('../src/services/queue/index.js', () => ({
   getConnection: () => ({ sismember: m.sismember, sadd: m.sadd }),
   enqueueBatch: vi.fn(), queueCounts: vi.fn(),
 }));
-vi.mock('../src/services/ChatHeadV1Service.js', () => ({ default: { sendBroadcast: m.broadcast } }));
+vi.mock('../src/services/ChatHeadV1Service.js', () => ({ default: { sendBroadcast: m.broadcast, sendSingle: m.sendSingle } }));
 vi.mock('../src/services/GupshupService.js', () => ({ default: { sendRCS: m.sendRCS } }));
 vi.mock('../src/services/WelcomeEmailService.js', () => ({ default: {} }));
 vi.mock('../src/utils/emailFrequencyCap.js', () => ({
@@ -43,6 +47,10 @@ vi.mock('../src/services/affinityVars.js', () => ({ getAffinityVarsMany: m.affMa
 vi.mock('../src/utils/reviewUrl.js', () => ({ buildReviewUrl: async () => 'https://review' }));
 vi.mock('../src/services/channels/JourneyEmailSender.js', () => ({ sendJourneyEmail: m.sendEmail }));
 vi.mock('../src/services/SendTrackService.js', () => ({ SendTrackService: { logSend: m.logSend, markSent: m.markSent, markFailed: m.markFailed } }));
+vi.mock('../src/services/waSendPlan.js', async (orig) => ({
+  ...(await orig<typeof import('../src/services/waSendPlan.js')>()),
+  planWaSend: m.plan, planWaSingle: m.planSingle, isSingleSend: m.isSingle, waCarouselEnabled: () => false,
+}));
 vi.mock('../src/services/SkipLogService.js', () => ({ default: { record: m.skipRecord } }));
 vi.mock('../src/services/LiquidRenderer.js', () => ({ default: { render: m.liquidRender } }));
 vi.mock('../src/services/JourneyService.js', () => ({ default: { _journeySegmentRows: m.segRows } }));
@@ -85,6 +93,8 @@ beforeEach(() => {
   m.markSent.mockResolvedValue(undefined);
   m.markFailed.mockResolvedValue(undefined);
   m.liquidRender.mockImplementation(async (t: string) => t);
+  m.plan.mockResolvedValue({ kind: 'standard' });
+  m.isSingle.mockImplementation(mode => mode === 'single');
   vi.spyOn(console, 'log').mockImplementation(() => undefined);
   vi.spyOn(console, 'warn').mockImplementation(() => undefined);
   vi.spyOn(console, 'error').mockImplementation(() => undefined);
@@ -252,6 +262,72 @@ describe('ContinuousJourneyService', () => {
     expect(wlog[10]).toBe('failed');
     expect(wlog[11]).toBe('chathead 502');
     expect(calls("status='completed'")).toHaveLength(1);
+  });
+  it('_sendWhatsAppGroup: carousel plan → broadcast carries the carousel spec', async () => {
+    route([['FROM unified_contacts WHERE id = ANY', () => [{ id: '12', name: 'A', mobile: '971501234567' }]]]);
+    const carousel = { cards: [{ media: 'https://cdn/a.jpg', urls: [null] }, { media: 'https://cdn/b.jpg', urls: [null] }], vars: [] };
+    m.plan.mockResolvedValue({ kind: 'carousel', carousel });
+    m.broadcast.mockResolvedValue({ success: true, broadcast: { id: 1, chatheadBroadcastId: 77 } });
+    const node = { id: 'a2', type: 'action', data: { channel: 'whatsapp', waChannelId: '3', waTemplateId: '1503', waTemplateFormat: 'carousel', waCards: [] } };
+    const r = await ContinuousJourneyService._sendWhatsAppGroup({ node, waCh: '3', waTpl: '1503', entries: [{ id: 3, journey_id: 7, unified_id: '12', item_id: '_noitem', current_node_id: 'a2', last_event_id: null }] });
+    expect(r.broadcasts).toBe(1);
+    expect(m.plan).toHaveBeenCalledWith({ templateId: '1503', savedFormat: 'carousel', cards: [] });
+    expect((m.broadcast.mock.calls[0][0] as Record<string, unknown>).carousel).toEqual(carousel);
+  });
+  it('_sendWhatsAppGroup: blocked carousel logs action_blocked and advances without broadcasting', async () => {
+    route([
+      ['SELECT nodes, edges FROM journey_flows', () => [FLOW]],
+      ['FROM unified_contacts WHERE id = ANY', () => [{ id: '12', mobile: '971501234567' }]],
+    ]);
+    m.plan.mockResolvedValue({ kind: 'blocked', reason: 'carousel_media_missing', card: 0 });
+    const node = FLOW.nodes[3] as ContinuousWaNode;
+    const r = await ContinuousJourneyService._sendWhatsAppGroup({ node, waCh: '3', waTpl: '9', entries: [{ id: 3, journey_id: 7, unified_id: '12', item_id: '_noitem', current_node_id: 'a2', last_event_id: null }] });
+    expect(r).toEqual({ broadcasts: 0, sent: 0, exited: 0 });
+    expect(m.broadcast).not.toHaveBeenCalled();
+    expect(String(calls('INSERT INTO journey_events')[0][1]?.[3])).toContain('carousel_media_missing');
+    expect(calls("status='completed'")).toHaveLength(1);
+  });
+  it('_sendWhatsAppGroup: retry plan sends nothing and advances nothing', async () => {
+    route([['FROM unified_contacts WHERE id = ANY', () => [{ id: '12', mobile: '971501234567' }]]]);
+    m.plan.mockResolvedValue({ kind: 'retry', reason: 'template_lookup_failed', error: 'down' });
+    const node = FLOW.nodes[3] as ContinuousWaNode;
+    const r = await ContinuousJourneyService._sendWhatsAppGroup({ node, waCh: '3', waTpl: '9', entries: [{ id: 3, journey_id: 7, unified_id: '12', item_id: '_noitem', current_node_id: 'a2', last_event_id: null }] });
+    expect(r).toEqual({ broadcasts: 0, sent: 0, exited: 0 });
+    expect(m.broadcast).not.toHaveBeenCalled();
+    expect(calls('INSERT INTO journey_events')).toHaveLength(0);
+    expect(calls('UPDATE gtm_journey_entries')).toHaveLength(0);
+  });
+  it('_sendWhatsAppGroup: single mode → one sendSingle per contact, logged with the wamid, no broadcast', async () => {
+    route([
+      ['SELECT nodes, edges FROM journey_flows', () => [FLOW]],
+      ['FROM unified_contacts WHERE id = ANY', () => [{ id: '12', name: 'A', mobile: '971501234567' }, { id: '13', name: 'B', mobile: '971501234568' }]],
+    ]);
+    m.planSingle.mockResolvedValue({ kind: 'single', number: '97142087412', templateCode: 'tpl_code', varNames: ['name'], dynamicButton: false });
+    m.sendSingle.mockResolvedValueOnce({ ok: true, wamid: 'wamid.1' }).mockResolvedValueOnce({ ok: false, error: 'Can not send' });
+    const node = { id: 'a2', type: 'action', data: { channel: 'whatsapp', waChannelId: '191', waTemplateId: '9', waSendMode: 'single' } };
+    const e = (id: number, uid: string) => ({ id, journey_id: 7, unified_id: uid, item_id: '_noitem', current_node_id: 'a2', last_event_id: null });
+    const r = await ContinuousJourneyService._sendWhatsAppGroup({ node, waCh: '191', waTpl: '9', entries: [e(3, '12'), e(4, '13')] });
+    expect(r).toEqual({ broadcasts: 0, sent: 1, exited: 0 });
+    expect(m.broadcast).not.toHaveBeenCalled();
+    expect(m.plan).not.toHaveBeenCalled();
+    expect(m.sendSingle.mock.calls[0][0]).toEqual({ number: '97142087412', phone: '971501234567', templateCode: 'tpl_code', templateVars: ['A'], buttonVars: [] });
+    const logs = calls('INSERT INTO whatsapp_send_log').map(c => c[1] ?? []);
+    expect([logs[0][8], logs[0][9]]).toEqual(['wamid.1', 'sent']);
+    expect([logs[1][9], logs[1][10]]).toEqual(['failed', 'Can not send']);
+    expect(m.releaseWaSend).toHaveBeenCalledTimes(1);
+    expect(calls("status='completed'")).toHaveLength(2);
+  });
+  it('_sendWhatsAppGroup: single mode on an unsupported channel → blocked, advanced, nothing sent', async () => {
+    route([
+      ['SELECT nodes, edges FROM journey_flows', () => [FLOW]],
+      ['FROM unified_contacts WHERE id = ANY', () => [{ id: '12', mobile: '971501234567' }]],
+    ]);
+    m.planSingle.mockResolvedValue({ kind: 'blocked', reason: 'single_send_unsupported_channel', channelId: '3' });
+    const node = { id: 'a2', type: 'action', data: { channel: 'whatsapp', waChannelId: '3', waTemplateId: '9', waSendMode: 'single' } };
+    const r = await ContinuousJourneyService._sendWhatsAppGroup({ node, waCh: '3', waTpl: '9', entries: [{ id: 3, journey_id: 7, unified_id: '12', item_id: '_noitem', current_node_id: 'a2', last_event_id: null }] });
+    expect(r).toEqual({ broadcasts: 0, sent: 0, exited: 0 });
+    expect(m.sendSingle).not.toHaveBeenCalled();
+    expect(String(calls('INSERT INTO journey_events')[0][1]?.[3])).toContain('single_send_unsupported_channel');
   });
   it('_sendWhatsAppGroup: missing ChatHead config blocks without broadcasting', async () => {
     route([['FROM unified_contacts WHERE id = ANY', () => [{ id: '12', mobile: '971501234567' }]]]);
