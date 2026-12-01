@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { render, screen, waitFor, cleanup, fireEvent, within } from '@testing-library/react';
+import { render, screen, waitFor, cleanup, fireEvent } from '@testing-library/react';
 import type { ReactNode } from 'react';
 import * as api from '@/lib/api';
 import ArchivedJourneyPage from '@/app/(dashboard)/journeys/archive/[id]/page';
@@ -132,13 +132,61 @@ describe('Journey archive copy: WhatsApp steps', () => {
     render(<ArchivedJourneyPage />);
     await screen.findByRole('heading', { level: 1, name: 'visa affinity whatsapp send' });
     expect(screen.getByRole('note').textContent).toContain('Every part of this journey is in the archive');
-    expect(document.body.textContent).toContain('22,254');
-    const steps = within(screen.getByRole('list', { name: 'Journey steps' })).getAllByRole('button');
-    fireEvent.click(steps[steps.length - 1]);                            // the WhatsApp step
-    expect(await screen.findByText('visa_offer_v2')).toBeTruthy();       // its archived template name
+    // Opens on Flow (no ?tab), like the live page: the Flow builder with one card per step.
+    expect(screen.getAllByTestId('flow-node')).toHaveLength(2);
+    // Clicking the WhatsApp step opens the live card's numbers.
+    fireEvent.click(screen.getByRole('button', { name: /Visa offer/ }));
+    const card = screen.getByTestId('step-stats');
+    for (const n of ['22,254', '4,165', '8,762']) expect(card.textContent).toContain(n);   // sent, opened, delivered
+    expect(document.body.textContent).toContain('visa_offer_v2');        // its archived template name
     fireEvent.click(screen.getByRole('button', { name: /Preview/ }));
     await waitFor(() => expect(api.getArchivedNodeMessage).toHaveBeenCalledWith('527', 'node_1'));
     expect((await screen.findByTestId('archived-wa-preview')).textContent).toContain('Your UAE visa from AED 299');
     expect(api.getArchivedNodeEmail).not.toHaveBeenCalled();
   });
 });
+
+describe('Journey archive copy: tab in the URL', () => {
+  afterEach(() => { window.history.replaceState(null, '', '/'); });
+
+  it('opens on the tab named in ?tab= and keeps the URL in step with the tabs', async () => {
+    window.history.replaceState(null, '', '/journeys/archive/527?tab=overview');
+    render(<ArchivedJourneyPage />);
+    await screen.findByRole('heading', { level: 1 });
+    expect(screen.getByRole('tab', { name: /Overview/ }).getAttribute('aria-selected')).toBe('true');
+    expect(screen.getByRole('list', { name: 'Journey steps' })).toBeTruthy();   // Overview content
+
+    fireEvent.click(screen.getByRole('tab', { name: /Advanced/ }));
+    expect(window.location.search).toBe('?tab=advanced');
+    fireEvent.click(screen.getByRole('tab', { name: /Flow/ }));
+    expect(window.location.search).toBe('');
+    expect(window.location.pathname).toBe('/journeys/archive/527');
+  });
+
+  it('opening on ?tab=people loads the people list straight away', async () => {
+    window.history.replaceState(null, '', '/journeys/archive/527?tab=people');
+    render(<ArchivedJourneyPage />);
+    await screen.findByRole('heading', { level: 1 });
+    await waitFor(() => expect(api.getArchivedJourneyEntries).toHaveBeenCalledWith('527', { page: 1, limit: 50 }));
+  });
+});
+
+describe('Journey archive copy: Flow step cards', () => {
+  it('shows each send step with the live card numbers, including "booked after this email" from the archive', async () => {
+    vi.mocked(api.getArchivedJourneyDetail).mockResolvedValue({ data: {
+      detail: { ...DETAIL, nodeEntryCounts: [{ node_id: 'node_1', triggered: '747000', exited: '0' }] },
+      campaign: CAMPAIGN, templates: { 9: { id: 9, name: 'AD Activities template' } },
+      nodeConversions: { node_1: { converted: 312 } }, archived_at: '2026-11-29T18:18:16Z', missing: [],
+    } });
+    render(<ArchivedJourneyPage />);
+    await screen.findByRole('heading', { level: 1 });
+    // The collapsed card already shows what the live card shows: status, channel, template, people pills, SENT.
+    const head = screen.getByRole('button', { name: /AD Activities/ });
+    for (const t of ['Send Message', '✓ DONE', 'Email', 'AD Activities template', '2 unsub', '747,113 done', '746,800']) expect(head.textContent).toContain(t);
+    expect(screen.getByText('4 already unsub')).toBeTruthy();            // on the entry trigger
+    fireEvent.click(head);
+    const card = screen.getByTestId('step-stats').textContent || '';
+    for (const n of ['746,800', '40,000', '900', '747,000 contacts reached this step', '312 booked after this email']) expect(card).toContain(n);
+  });
+});
+

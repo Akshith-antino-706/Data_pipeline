@@ -24,7 +24,7 @@ interface ManifestRef { key: string; month: string; journeyId: number }
 /** manifest.json written by JourneyArchiveService (only the fields read here). */
 interface ArchiveManifestDoc {
   tables?: Record<string, unknown>;
-  extras?: { email_templates?: unknown; channel_messages?: unknown };
+  extras?: { email_templates?: unknown; channel_messages?: unknown; node_conversions?: unknown };
   [k: string]: unknown;
 }
 
@@ -182,6 +182,43 @@ async function allJourneys(): Promise<ArchivedJourneyView[]> {
 }
 const tableRows = (): Promise<ArchiveTableRow[]> => memo('table-rows', async () => (await allJourneys()).map(archiveTableRow));
 
+/** Ids of every archived journey (from the cached manifest list — one S3 listing, no journey files read). */
+export async function archivedJourneyIds(): Promise<number[]> {
+  const refs = await memo('manifests', listManifests);
+  return [...new Set(refs.map(r => r.journeyId))].sort((a, b) => a - b);
+}
+
+/**
+ * The archived journey_flows row of each given journey, typed like the live table (JSON parsed,
+ * numbers, ISO timestamps), so the Journeys list can show a journey that is no longer in the
+ * database. When a journey was archived more than once, its newest copy is used.
+ */
+export async function archivedFlowRows(ids: number[]): Promise<Array<Record<string, unknown>>> {
+  const want = new Set(ids);
+  const latest = new Map<number, ManifestRef>();
+  for (const r of await memo('manifests', listManifests)) {
+    if (!want.has(r.journeyId)) continue;
+    const prev = latest.get(r.journeyId);
+    if (!prev || r.month > prev.month) latest.set(r.journeyId, r);
+  }
+  const refs = [...latest.values()];
+  const out: Array<Record<string, unknown>> = [];
+  for (let i = 0; i < refs.length; i += 8) {
+    out.push(...await Promise.all(refs.slice(i, i + 8).map(ref => memo(`flowrow:${ref.journeyId}:${ref.month}`, async () => {
+      const j = await getJourney(ref);
+      const cols = await getObject(`${j.dir}_columns.csv`).catch(() => '');
+      const row = typedRow(j.flowRow, columnTypes(parseCsv(cols), 'journey_flows'));
+      // The list query reads nodes as a JSON array: never hand it text or a non-array.
+      for (const k of ['nodes', 'edges']) {
+        const v = typeof row[k] === 'string' ? toJson(row[k]) : row[k];
+        row[k] = Array.isArray(v) ? v : [];
+      }
+      return row;
+    }))));
+  }
+  return out;
+}
+
 /** An archived gzipped CSV as a stream of records (never fully in memory). */
 async function streamCsv(key: string) {
   const out = await s3().send(new GetObjectCommand({ Bucket: BUCKET, Key: key }));
@@ -223,12 +260,16 @@ const smallCsv = (j: ArchivedJourneyView, t: string) => (archivedRows(j, t) ? ge
 
 /** The live detail page's GET /journeys/:id + /campaign-analytics, rebuilt from the archive's small files. */
 const getArchiveDetail = (j: ArchivedJourneyView) => memo(`detail:${j.journey_id}:${j.completed_month}`, async () => {
-  const [colsText, segText, unsubText, rankingText, skipText, waText, broadcastText, templates] = await Promise.all([
+  const [colsText, segText, unsubText, rankingText, skipText, waText, broadcastText, templates, conversions] = await Promise.all([
     getObject(`${j.dir}_columns.csv`).catch(() => ''),
     smallCsv(j, 'custom_segments'), smallCsv(j, 'unsubscribe_log'), smallCsv(j, 'journey_node_rankings'), smallCsv(j, 'journey_skip_log'),
     // WhatsApp steps: the send log + ChatHead counters give the step numbers, as on the live page.
     smallCsv(j, 'whatsapp_send_log'), smallCsv(j, 'chathead_broadcasts'),
     getTemplatesDoc(j),
+    // "Booked after this email" per step, as computed when archived (booking tables aren't archived).
+    j.manifest.extras?.node_conversions
+      ? getObject(`${j.dir}node_conversions.json.gz`).then(t => (JSON.parse(t) as { nodes?: Record<string, { converted?: number }> }).nodes ?? null).catch(() => null)
+      : Promise.resolve(null),
   ]);
   const flow = typedRow(j.flowRow, columnTypes(parseCsv(colsText), 'journey_flows'));
   const stats: Stat[] = [...(j.summary ? [j.summary] : []), ...j.nodes];
@@ -240,6 +281,7 @@ const getArchiveDetail = (j: ArchivedJourneyView) => memo(`detail:${j.journey_id
       whatsappByNode: archiveWhatsAppByNode(parseCsv(waText), parseCsv(broadcastText)),
     }),
     templates: templates?.templates || {},
+    nodeConversions: conversions,
     skipRows: parseCsv(skipText),
     gaps: archiveGaps(j.manifest.tables || {}, j.manifest.extras as Record<string, unknown> | undefined),
     flow,
@@ -335,8 +377,7 @@ router.get('/', async (req, res, next) => {
 // Journeys list uses it to mark completed journeys that have an archive copy.
 router.get('/ids', async (_req, res, next) => {
   try {
-    const refs = await memo('manifests', listManifests);
-    res.json({ success: true, data: [...new Set(refs.map(r => r.journeyId))].sort((a, b) => a - b) });
+    res.json({ success: true, data: await archivedJourneyIds() });
   } catch (err) { next(err); }
 });
 
@@ -391,8 +432,8 @@ router.get('/:id/detail', async (req, res, next) => {
   try {
     const j = await refOr404(req, res);
     if (!j) return;
-    const { detail, campaign, templates, gaps } = await getArchiveDetail(j);
-    res.json({ success: true, data: { detail, campaign, templates, archived_at: j.manifest.exported_at ?? null, missing: gaps } });
+    const { detail, campaign, templates, nodeConversions, gaps } = await getArchiveDetail(j);
+    res.json({ success: true, data: { detail, campaign, templates, nodeConversions, archived_at: j.manifest.exported_at ?? null, missing: gaps } });
     // Start reading the people list now, so it is usually ready by the time People is opened.
     getEntriesIndex(j).catch(err => console.warn(`[journey-archive] people list for #${j.journey_id} failed: ${(err as Error).message}`));
   } catch (err) { next(err); }

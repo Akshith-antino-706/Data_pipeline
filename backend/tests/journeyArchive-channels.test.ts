@@ -18,7 +18,7 @@ describe('archive job: every channel', () => {
 
   it('a complete archive holds every channel log, the WhatsApp counters, contacts, skips, rankings and the messages', () => {
     for (const f of ['email_send_log.csv.gz', 'whatsapp_send_log.csv.gz', 'sms_send_log.csv.gz', 'journey_events.csv.gz', 'chathead_broadcasts.csv.gz',
-      'journey_contacts.csv.gz', 'journey_skip_log.csv.gz', 'journey_node_rankings.csv.gz', 'channel_messages.json.gz', 'email_templates.json.gz', '_columns.csv']) {
+      'journey_contacts.csv.gz', 'journey_skip_log.csv.gz', 'journey_node_rankings.csv.gz', 'channel_messages.json.gz', 'node_conversions.json.gz', 'email_templates.json.gz', '_columns.csv']) {
       expect(REQUIRED_FILES, f).toContain(f);
     }
   });
@@ -71,7 +71,9 @@ describe('archive screen: every channel', () => {
   });
 
   it('lists only what this archive is missing', () => {
-    expect(archiveGaps({}, undefined)).toHaveLength(5);
-    expect(archiveGaps({ journey_contacts: {}, chathead_broadcasts: {}, journey_node_rankings: {}, journey_skip_log: {} }, { channel_messages: {} })).toEqual([]);
+    expect(archiveGaps({}, undefined)).toHaveLength(6);
+    const all = { journey_contacts: {}, chathead_broadcasts: {}, journey_node_rankings: {}, journey_skip_log: {} };
+    expect(archiveGaps(all, { channel_messages: {}, node_conversions: {} })).toEqual([]);
+    expect(archiveGaps(all, { channel_messages: {} })).toEqual(['“booked after this email” per step']);
   });
 });

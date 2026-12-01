@@ -26,6 +26,7 @@ import { Upload } from '@aws-sdk/lib-storage';
 import type { PoolClient } from 'pg';
 import pool from '../config/database.js';
 import { fetchChatheadTemplatePreview } from '../utils/chatheadTemplatePreview.js';
+import { computeNodeConversions } from './JourneyNodeConversionsService.js';
 
 /** journey_flows node/edge — only the fields the archive reads. */
 interface ArchiveNode {
@@ -100,6 +101,7 @@ interface ArchiveManifest {
   extras: {
     email_templates?: TemplatesExport & { backfilled_at?: string };
     channel_messages?: ChannelMessagesExport & { backfilled_at?: string };
+    node_conversions?: NodeConversionsExport & { backfilled_at?: string };
     /** journey_node_stats was exported after the stats job counted every channel (not just email). */
     stats_all_channels?: boolean;
     backfilled?: Array<{ at: string; files: string[] }>;
@@ -440,6 +442,26 @@ async function exportChannelMessages(j: ArchiveJourney, dir: string): Promise<Ch
   return { gz_bytes: body.length, nodes: steps.length };
 }
 
+// ── "Booked after this email" per step ───────────────────────────────────────────────────────
+
+const CONVERSIONS_FILE = 'node_conversions.json.gz';
+interface NodeConversionsExport { gz_bytes: number; nodes: number; booked: number }
+
+/**
+ * The Flow tab's "N booked after this email" per step, as GET /journeys/:id/node-conversions
+ * computes it (same SQL). It needs the 6 rayna_* booking tables, which are not archived, so the
+ * result is stored as computed when the journey is archived (or back-filled). The last step's
+ * window runs to that day; the live number can still grow later, the archived one is frozen.
+ */
+async function exportNodeConversions(j: ArchiveJourney, dir: string): Promise<NodeConversionsExport> {
+  const jid = Number(j.journey_id);
+  const nodes = await readOnly(c => computeNodeConversions(c, jid), COPY_TIMEOUT);
+  const doc = { journey_id: jid, computed_at: new Date().toISOString(), nodes };
+  const body = zlib.gzipSync(Buffer.from(JSON.stringify(doc)));
+  await s3().send(new PutObjectCommand({ Bucket: BUCKET(), Key: `${dir}${CONVERSIONS_FILE}`, Body: body, ContentType: 'application/gzip' }));
+  return { gz_bytes: body.length, nodes: Object.keys(nodes).length, booked: Object.values(nodes).reduce((t, n) => t + n.converted, 0) };
+}
+
 // ── What a complete archive holds ────────────────────────────────────────────────────────────
 
 /** Tables copied as-is: every row of this journey (or its segment). */
@@ -467,7 +489,7 @@ const DERIVED_TABLES: Record<string, (jid: number) => string> = {
 
 /** Every file a complete archive has (the back-fill adds whichever an older archive lacks). */
 export const REQUIRED_FILES = [...ARCHIVE_TABLES, ...Object.keys(DERIVED_TABLES)].map(t => `${t}.csv.gz`)
-  .concat(TEMPLATES_FILE, CHANNEL_FILE, '_columns.csv');
+  .concat(TEMPLATES_FILE, CHANNEL_FILE, CONVERSIONS_FILE, '_columns.csv');
 
 const nonEmailChannels = (nodes: ArchiveNode[] | null | undefined) =>
   [...new Set((nodes || []).filter(n => n.type === 'action').map(nodeChannel).filter(c => c !== 'email'))];
@@ -538,6 +560,8 @@ async function exportJourney(j: ArchiveJourney, lastSent: Date | string | undefi
   log(`  email templates: ${templatesRes.templates} template(s) for ${templatesRes.nodes} email node(s), ${templatesRes.gz_bytes} bytes gz`);
   const channelRes = await exportChannelMessages(j, dir);
   if (channelRes.nodes) log(`  other channels: ${channelRes.nodes} step(s), ${channelRes.gz_bytes} bytes gz`);
+  const conversionsRes = await exportNodeConversions(j, dir);
+  log(`  booked after each email: ${conversionsRes.booked} across ${conversionsRes.nodes} step(s)`);
   await writeColumns(dir);
 
   const manifest: ArchiveManifest = {
@@ -549,7 +573,7 @@ async function exportJourney(j: ArchiveJourney, lastSent: Date | string | undefi
     completed_month: month,
     duration_ms: Date.now() - started,
     tables,
-    extras: { email_templates: templatesRes, channel_messages: channelRes, stats_all_channels: true },
+    extras: { email_templates: templatesRes, channel_messages: channelRes, node_conversions: conversionsRes, stats_all_channels: true },
   };
   await s3().send(new PutObjectCommand({
     Bucket: BUCKET(), Key: `${dir}manifest.json`, Body: JSON.stringify(manifest, null, 2), ContentType: 'application/json',
@@ -559,7 +583,7 @@ async function exportJourney(j: ArchiveJourney, lastSent: Date | string | undefi
 
 /**
  * Bring a journey archived by an older version up to date: add every file it lacks (contacts,
- * WhatsApp counters, skip log, rankings, channel messages, email templates), recount + re-copy its
+ * WhatsApp counters, skip log, rankings, channel messages, email templates, booked-after-email), recount + re-copy its
  * step stats if it has non-email steps archived with email-only numbers, then rewrite _columns.csv
  * and the manifest (row counts of the added tables + what was added when). Nothing already
  * archived is copied again. Returns the files added (empty = already complete).
@@ -587,6 +611,8 @@ async function backfillExtras(jid: number, entry: ArchivedEntry, log: (m: string
       manifest.extras.email_templates = { ...await exportEmailTemplates(j, entry.dir), backfilled_at: new Date().toISOString() };
     } else if (file === CHANNEL_FILE) {
       manifest.extras.channel_messages = { ...await exportChannelMessages(j, entry.dir), backfilled_at: new Date().toISOString() };
+    } else if (file === CONVERSIONS_FILE) {
+      manifest.extras.node_conversions = { ...await exportNodeConversions(j, entry.dir), backfilled_at: new Date().toISOString() };
     } else {
       const table = file.replace(/\.csv\.gz$/, '');
       manifest.tables[table] = await exportOneTable(entry.dir, table, j);

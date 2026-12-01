@@ -128,6 +128,10 @@ export interface JourneySummary {
   trigger_event?: string;
   scheduled_start_at?: string;
   test_mode?: boolean;
+  /** Where the row came from when the list includes the S3 archive: 'archive' = no longer in the database. */
+  source?: 'live' | 'archive';
+  /** Has a copy in the S3 archive (sent only when the list includes the archive). */
+  archived?: boolean;
 }
 
 export interface EntryStats {

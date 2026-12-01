@@ -14,7 +14,7 @@ import { Fragment, useCallback, useEffect, useMemo, useState } from 'react';
 import type { CSSProperties } from 'react';
 import { useParams, useRouter } from 'next/navigation';
 import Link from 'next/link';
-import { Archive, ArrowRight, ExternalLink, GitCompare, Loader2 } from 'lucide-react';
+import { Archive, ChevronDown, Eye, ExternalLink, GitCompare, Loader2 } from 'lucide-react';
 import {
   getArchivedJourneyDetail, getArchivedJourneyActivity, getArchivedJourneyEntries,
   getJourney, getJourneyCampaignAnalytics, getJourneyNotSent, getJourneyEntries, getJourneyTimeline,
@@ -22,7 +22,10 @@ import {
 import { Button, Card, ErrorState, Skeleton } from '@/components/ui';
 import type { JourneyDetail, JourneyEntry, JourneyNode, TimelineItem, ContentTemplate, CampaignData } from '@/types/f1Journeys';
 import type { JourneyNotSent } from '@/types/api';
-import { JourneyDetailOverview } from '../../JourneyDetail';
+import { JourneyDetailOverview, isDetailSection } from '../../JourneyDetail';
+import StepStatsCard, { stepMetrics } from '../../StepStatsCard';
+import { FlowCanvasFrame, FlowConnector, FlowNodeHeader, NODE_COLORS } from '../../FlowCanvas';
+import type { StepPeople } from '../../FlowCanvas';
 import type { DetailSection } from '../../JourneyDetail';
 import ArchivedEmailModal from '../ArchivedEmailModal';
 import ArchivedMessageModal from '../ArchivedMessageModal';
@@ -31,6 +34,8 @@ interface ArchiveDetailResponse {
   data?: {
     detail: JourneyDetail; campaign: CampaignData;
     templates: Record<string, { id: number | string; name?: string; subject?: string | null }>;
+    /** "Booked after this email" per step, as computed when the journey was archived (null: not in this archive yet). */
+    nodeConversions?: Record<string, { converted?: number }> | null;
     archived_at: string | null; missing: string[];
   };
 }
@@ -167,10 +172,18 @@ export default function ArchivedJourneyPage() {
   const router = useRouter();
   const [res, setRes] = useState<{ loading: boolean; data?: NonNullable<ArchiveDetailResponse['data']>; error?: string }>({ loading: true });
   const [activity, setActivity] = useState<{ timeline: TimelineItem[] | null; notSent: JourneyNotSent | null | undefined }>({ timeline: null, notSent: undefined });
-  const [section, setSection] = useState<DetailSection>('overview');
+  // The tab lives in the URL like the live page: /journeys/archive/<id>?tab=overview|people|advanced,
+  // no ?tab for Flow. Read after mount (window is not there during the server render).
+  // The page shows a skeleton until the archive answers, so reading the URL here can't cause a
+  // server/client markup mismatch.
+  const [section, setSection] = useState<DetailSection>(() => {
+    const tab = typeof window === 'undefined' ? null : new URLSearchParams(window.location.search).get('tab');
+    return isDetailSection(tab) ? tab : 'flow';
+  });
   const [people, setPeople] = useState<{ rows: JourneyEntry[]; total: number; page: number; status: string; q: string; loading: boolean; error: boolean }>(
-    { rows: [], total: 0, page: 1, status: '', q: '', loading: false, error: false });
+    () => ({ rows: [], total: 0, page: 1, status: '', q: '', loading: section === 'people', error: false }));
   const [preview, setPreview] = useState<JourneyNode | null>(null);
+  const [expanded, setExpanded] = useState<string | null>(null);
 
   useEffect(() => {
     let live = true;
@@ -180,11 +193,16 @@ export default function ArchivedJourneyPage() {
     (getArchivedJourneyActivity(id) as Promise<ActivityResponse>)
       .then(r => { if (live) setActivity({ timeline: r.data?.timeline?.timeline ?? null, notSent: r.data?.notSent ?? null }); })
       .catch(() => { if (live) setActivity({ timeline: null, notSent: null }); });
+    // Opened straight on ?tab=people: the people list loads with the page (its loading flag starts true).
+    if (new URLSearchParams(window.location.search).get('tab') === 'people') {
+      (getArchivedJourneyEntries(id, { page: 1, limit: 50 }) as Promise<EntriesResponse>)
+        .then(r => { if (live) setPeople(p => ({ ...p, rows: r.data || [], total: r.total || 0, loading: false, error: false })); })
+        .catch(() => { if (live) setPeople(p => ({ ...p, rows: [], loading: false, error: true })); });
+    }
     return () => { live = false; };
   }, [id]);
 
-  const loadPeople = useCallback(async (page = 1, status = '', q = '') => {
-    setPeople(p => ({ ...p, loading: true, error: false, status, q }));
+  const fetchPeople = useCallback(async (page: number, status: string, q: string) => {
     try {
       const params: Record<string, string | number> = { page, limit: 50 };
       if (status) params.status = status;
@@ -193,6 +211,18 @@ export default function ArchivedJourneyPage() {
       setPeople({ rows: r.data || [], total: r.total || 0, page, status, q, loading: false, error: false });
     } catch { setPeople(p => ({ ...p, rows: [], loading: false, error: true })); }
   }, [id]);
+  const loadPeople = useCallback(async (page = 1, status = '', q = '') => {
+    setPeople(p => ({ ...p, loading: true, error: false, status, q }));
+    await fetchPeople(page, status, q);
+  }, [fetchPeople]);
+
+  // Switch tab and mirror it in the URL (?tab=…, none for Flow) without a navigation — as live.
+  const changeSection = (s: DetailSection) => {
+    setSection(s);
+    const url = `${window.location.pathname}${s === 'flow' ? '' : `?tab=${s}`}`;
+    if (`${window.location.pathname}${window.location.search}` !== url) window.history.replaceState(window.history.state, '', url);
+    if (s === 'people' && people.rows.length === 0 && !people.loading) void loadPeople();
+  };
 
   const d = res.data;
   const nodes = useMemo(() => (Array.isArray(d?.detail?.nodes) ? d.detail.nodes : []), [d]);
@@ -239,19 +269,82 @@ export default function ArchivedJourneyPage() {
     </div>
   );
 
+  // Flow tab: every step in order; send steps carry the same number cards as the live Flow tab
+  // (StepStatsCard + stepMetrics), read from the archive.
+  const eventsByNode: Record<string, Record<string, number>> = {};
+  for (const a of d.detail.nodeAnalytics || []) (eventsByNode[a.node_id] ||= {})[a.event_type] = Number(a.event_count) || 0;
+  const reachedByNode: Record<string, number> = {};
+  for (const r of d.detail.nodeEntryCounts || []) reachedByNode[r.node_id] = Number(r.triggered) || 0;
+  // Flow tab: the live page's Flow builder (FlowCanvasFrame / FlowConnector / FlowNodeHeader), read-only.
+  // Clicking a send step opens its numbers (StepStatsCard, as live) and the archived message preview.
   const flowSlot = (
-    <Card title="Steps (read-only)">
-      <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
-        {nodes.map((n, i) => (
-          <Fragment key={n.id}>
-            {i > 0 && <ArrowRight size={13} color="var(--text-tertiary)" />}
-            <span style={{ padding: '6px 10px', borderRadius: 8, border: '1px solid var(--border)', fontSize: 12 }}>
-              <b>{(n.data?.label as string) || n.id}</b> <span style={{ color: 'var(--text-tertiary)' }}>{n.type}{n.data?.channel ? ` · ${n.data.channel}` : ''}</span>
-            </span>
-          </Fragment>
-        ))}
+    <FlowCanvasFrame steps={nodes.length}>
+      <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 560px)', justifyContent: 'center', gap: 14, alignItems: 'start' }} aria-label="Journey steps (archive)">
+        {nodes.map((n, i) => {
+          const color = NODE_COLORS[n.type] || 'var(--text-tertiary)';
+          const status = d.detail.node_statuses?.[n.id];
+          const open = expanded === n.id;
+          const tpl = n.type === 'action' ? getNodeTemplate(n) : null;
+          const canOpen = n.type === 'action';
+          return (
+            <div key={n.id} style={{ width: '100%', position: 'relative' }}>
+              {i > 0 && <FlowConnector fromColor={NODE_COLORS[nodes[i - 1]?.type] || color} color={color} />}
+              <div
+                style={{
+                  background: 'var(--bg-card)',
+                  borderTop: `1px solid ${open ? color + '60' : 'var(--border-color)'}`,
+                  borderRight: `1px solid ${open ? color + '60' : 'var(--border-color)'}`,
+                  borderBottom: `1px solid ${open ? color + '60' : 'var(--border-color)'}`,
+                  borderLeft: `4px solid ${color}`,
+                  borderRadius: 12, padding: '14px 16px',
+                  boxShadow: open ? `0 4px 16px ${color}15` : 'var(--shadow)', transition: 'all 0.3s ease',
+                }}
+              >
+                {/* The header row opens / closes the step's numbers (send steps only). */}
+                <div
+                  role={canOpen ? 'button' : undefined}
+                  aria-expanded={canOpen ? open : undefined}
+                  tabIndex={canOpen ? 0 : undefined}
+                  onClick={() => canOpen && setExpanded(open ? null : n.id)}
+                  onKeyDown={e => { if (canOpen && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); setExpanded(open ? null : n.id); } }}
+                  style={{ cursor: canOpen ? 'pointer' : 'default' }}
+                >
+                <FlowNodeHeader
+                  node={n}
+                  color={color}
+                  lifecycle={(status || 'completed').toUpperCase()}
+                  pending={status === 'pending'}
+                  continuous={d.detail.journey_type === 'gtm'}
+                  template={tpl}
+                  rankingSource={d.detail.node_ranking_sources?.[n.id]}
+                  people={d.detail.node_stats?.[n.id] as StepPeople | undefined}
+                  unsub={d.detail.nodeUnsubCounts?.[n.id] || 0}
+                  preExistingUnsub={Number(d.detail.entryStats?.pre_existing_unsub) || 0}
+                  sent={eventsByNode[n.id]?.action_sent || 0}
+                >
+                  {canOpen && <ChevronDown size={14} color="var(--text-muted)" style={{ transform: open ? 'rotate(180deg)' : 'none', transition: '0.2s' }} />}
+                </FlowNodeHeader>
+                </div>
+                {open && (
+                  <div style={{ marginTop: 14, paddingTop: 14, borderTop: '1px solid var(--border-color)' }}>
+                    <StepStatsCard
+                      m={stepMetrics(n, d.campaign, undefined, eventsByNode[n.id], Number(d.detail.node_stats?.[n.id]?.active) || 0)}
+                      reached={reachedByNode[n.id]}
+                      booked={d.nodeConversions?.[n.id]?.converted ?? 0}
+                    />
+                    {tpl && (
+                      <div style={{ marginTop: 10, display: 'flex', justifyContent: 'flex-end' }}>
+                        <Button size="sm" onClick={() => setPreview(n)}><Eye size={14} /> Preview</Button>
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+            </div>
+          );
+        })}
       </div>
-    </Card>
+    </FlowCanvasFrame>
   );
 
   return (
@@ -280,7 +373,7 @@ export default function ArchivedJourneyPage() {
         suggestLoading={false}
         previewLoading={false}
         section={section}
-        onSectionChange={s => { setSection(s); if (s === 'people' && people.rows.length === 0 && !people.loading) void loadPeople(); }}
+        onSectionChange={changeSection}
         flowSlot={flowSlot}
         advancedSlot={section === 'advanced' ? <ComparePanel id={id} nodes={nodes} archive={archiveSide} /> : undefined}
         getNodeTemplate={getNodeTemplate}
@@ -298,8 +391,8 @@ export default function ArchivedJourneyPage() {
         onAISuggest={() => {}}
         onCopyId={() => { void navigator.clipboard?.writeText(String(id)).catch(() => {}); }}
         onDelete={() => {}}
-        onEditSteps={() => setSection('flow')}
-        onOpenTab={tab => { setSection(tab === 'entries' ? 'people' : 'advanced'); if (tab === 'entries' && people.rows.length === 0) void loadPeople(); }}
+        onEditSteps={() => changeSection('flow')}
+        onOpenTab={tab => changeSection(tab === 'entries' ? 'people' : 'advanced')}
         onEntriesQuery={(page, status, q) => { void loadPeople(page, status, q ?? people.q); }}
         onPreviewNode={node => setPreview(node)}
         onRetryBlocked={() => {}}
