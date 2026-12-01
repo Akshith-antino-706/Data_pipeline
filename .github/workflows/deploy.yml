@@ -1,50 +1,111 @@
+# Deploys main to the EC2 host after every merge (and on demand from the Actions tab).
+#
+#   merge to main ─▶ CI (lint, typecheck, tests, build) ─▶ send-window check ─▶ [approval] ─▶ deploy over SSH
+#
+# On the server it only rebuilds and restarts backend, giveaway-consumer and frontend.
+# It never touches Redis (the email queue), never edits .env files, and never deletes
+# volumes or other apps' images. If the new version fails its health check, the previous
+# commit is rebuilt and the run is marked failed.
 name: Deploy to EC2
 
 on:
   push:
     branches: [main]
+  workflow_dispatch:
+    inputs:
+      force:
+        description: 'Deploy outside the safe window (06:30–11:30 Dubai)'
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+# One deploy at a time; a new merge waits for the running deploy instead of cancelling it.
+concurrency:
+  group: deploy-production
+  cancel-in-progress: false
 
 jobs:
-  deploy:
+  ci:
+    uses: ./.github/workflows/ci.yml
+
+  window:
+    needs: ci
     runs-on: ubuntu-latest
     steps:
-      - name: Deploy via SSH
+      - name: Only deploy outside the journey send windows
+        env:
+          FORCE: ${{ inputs.force }}
+        run: |
+          now=$(TZ=Asia/Dubai date +%H%M)
+          echo "Dubai time: $now"
+          if [ "$FORCE" = "true" ]; then echo "Forced deploy."; exit 0; fi
+          if [ $((10#$now)) -ge 630 ] && [ $((10#$now)) -le 1130 ]; then exit 0; fi
+          echo "::error::Outside the safe deploy window (06:30–11:30 Dubai). Nothing was deployed. Re-run from Actions → Deploy to EC2 → Run workflow (main) in the window, or tick 'force'."
+          exit 1
+
+  deploy:
+    needs: window
+    runs-on: ubuntu-latest
+    # Settings → Environments → production: add yourself as a required reviewer to approve each deploy.
+    environment: production
+    steps:
+      - name: Deploy over SSH
         uses: appleboy/ssh-action@v1.2.0
+        env:
+          SHA: ${{ github.sha }}
         with:
           host: ${{ secrets.EC2_HOST }}
           username: ${{ secrets.EC2_USER }}
           key: ${{ secrets.EC2_SSH_KEY }}
-          script_stop: true
+          envs: SHA
+          command_timeout: 45m
           script: |
+            set -uo pipefail
             cd ~/Data_pipeline
+            SERVICES="backend giveaway-consumer frontend"
 
-            # Pull latest code (force match GitHub)
-            git fetch origin main
-            git reset --hard origin/main
+            # Refuse to overwrite hand edits on the server.
+            if [ -n "$(git status --porcelain --untracked-files=no)" ]; then
+              echo "EC2 has uncommitted changes to tracked files — fix them first:"; git status --short --untracked-files=no; exit 1
+            fi
+            [ -f .env ] || { echo "Missing ~/Data_pipeline/.env (NEXT_PUBLIC_API_URL)"; exit 1; }
+            [ -f backend/.env ] || { echo "Missing backend/.env"; exit 1; }
 
-            # Create .env for docker-compose (root level)
-            printf 'NEXT_PUBLIC_API_URL=${{ secrets.NEXT_PUBLIC_API_URL }}\n' > .env
+            PREV=$(git rev-parse HEAD)
+            git fetch --quiet origin main || exit 1
+            echo "Deploying ${PREV:0:7} → ${SHA:0:7}"
+            echo "Disk free before: $(df -h / | awk 'NR==2 {print $4}')"
 
-            # Rebuild and restart containers
-            docker compose build --no-cache
-            docker compose up -d
+            release() {
+              git reset --quiet --hard "$1" &&
+              docker compose build $SERVICES &&
+              docker compose up -d --no-deps $SERVICES
+            }
+            healthy() {
+              for i in $(seq 1 36); do      # up to 3 minutes
+                running=$(docker compose ps --status running --services $SERVICES | wc -l)
+                if [ "$running" -eq 3 ] \
+                  && curl -fsS -m 5 -o /dev/null http://localhost:3001/api/health \
+                  && curl -fsS -m 5 -o /dev/null http://localhost:5176/; then return 0; fi
+                sleep 5
+              done
+              return 1
+            }
 
-            # Make sure every service came up before cleaning. `prune --volumes` deletes
-            # volumes not used by a running container — incl. Redis's BullMQ queue data —
-            # so never prune while a service is down.
-            sleep 15
-            expected=$(docker compose config --services | sort)
-            running=$(docker compose ps --status running --services | sort)
-            if [ "$running" != "$expected" ]; then
-              echo "Not all services are running — skipping Docker cleanup."
-              echo "Expected: $(echo $expected)"
-              echo "Running:  $(echo $running)"
+            if release "$SHA" && healthy; then
+              echo "Healthy on ${SHA:0:7}."
+            else
+              echo "::error::New version did not come up healthy — rolling back to ${PREV:0:7}"
+              docker compose logs --tail 80 backend frontend || true
+              release "$PREV" && healthy && echo "Rolled back to ${PREV:0:7}." || echo "::error::Rollback also unhealthy — check the server now."
               exit 1
             fi
 
-            # Free disk: stopped containers, unused networks/images/volumes and build cache
-            echo "Disk before cleanup: $(df -h / | awk 'NR==2 {print $4 " free of " $2}')"
-            docker system prune -a -f --volumes
-            echo "Disk after cleanup:  $(df -h / | awk 'NR==2 {print $4 " free of " $2}')"
-
-            echo "Deploy complete!"
+            # Free disk safely: old untagged images and build cache only.
+            # Never `-a` or `--volumes` here — other apps' containers and data live on this host.
+            docker image prune -f >/dev/null
+            docker builder prune -f --filter "until=72h" >/dev/null
+            echo "Disk free after: $(df -h / | awk 'NR==2 {print $4}')"
+            echo "Deploy complete: $(git log -1 --format='%h %s')"
