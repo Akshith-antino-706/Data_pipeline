@@ -188,6 +188,7 @@ export default function JourneyList({
   };
 
   const deleteButton = (j: JourneySummary) => {
+    if (j.source === 'archive') return null;           // archive-only: nothing in the database to delete
     const busy = deletingId === j.journey_id;
     return (
       <Button
@@ -204,7 +205,10 @@ export default function JourneyList({
   };
 
   /** A finished one-time journey with a copy in the S3 archive: it opens on the archive screen. */
-  const isArchived = (j: JourneySummary) => j.status === 'completed' && !isAlwaysOn(j) && archivedIds.has(Number(j.journey_id));
+  // A row only in the archive (no longer in the database) always opens there. Otherwise the list
+  // says whether it has an archive copy (`archived`); older backends don't, so fall back to the ids.
+  const isArchived = (j: JourneySummary) => j.source === 'archive'
+    || (j.status === 'completed' && !isAlwaysOn(j) && (j.archived ?? archivedIds.has(Number(j.journey_id))));
   const openJourney = (j: JourneySummary) => {
     if (isArchived(j)) router.push(`/journeys/archive/${j.journey_id}`);
     else onOpen(j.journey_id);

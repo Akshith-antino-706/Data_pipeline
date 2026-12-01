@@ -23,6 +23,8 @@ import type { JourneyListMeta } from './JourneyList';
 import JourneyWizard from './JourneyWizard';
 import { ScheduledStartCountdown, useLiveNow } from './LiveClocks';
 import NodeEditor, { WaDataModePicker, WaSendModePicker, WA_SINGLE_SEND_CHANNELS } from './NodeEditor';
+import StepStatsCard, { stepMetrics } from './StepStatsCard';
+import { FlowCanvasFrame, FlowNodeHeader, NODE_COLORS, NODE_ICONS, NODE_LABELS, CHANNEL_CONFIG } from './FlowCanvas';
 import { JourneyDetailOverview, JourneyDetailSkeleton, isDetailSection } from './JourneyDetail';
 import type { DetailSection } from './JourneyDetail';
 import styles from './JourneyDetail.module.css';
@@ -69,10 +71,6 @@ function parseJourneyPath(pathname: string | null): number | 'invalid' | null {
   const id = Number(m[1]);
   return Number.isSafeInteger(id) && id > 0 ? id : 'invalid';
 }
-const NODE_COLORS: Record<string, string> = {
-  trigger: 'var(--red)', action: 'var(--green)', condition: 'var(--yellow)',
-  wait: 'var(--yellow)', goal: 'var(--purple)'
-};
 
 // GTM trigger events a journey can fan out over. `value` MUST match gtm_events.event_name.
 // (Note: availability is stored as 'check_availability_click', not 'check_availability'.)
@@ -669,13 +667,6 @@ const DYNAMIC_SECTIONS: Record<string | number, string[]> = {
   6: ['Spotlight destination', 'Activities', 'Cruises', 'Holidays', 'Hero image', 'Tagline'],
   7: ['Browsed/abandoned items (personalized per contact — not Claude)'],
 };
-const NODE_ICONS: Record<string, LucideIcon> = {
-  trigger: Zap, action: Send, condition: GitBranch, wait: Clock, goal: Target
-};
-const NODE_LABELS: Record<string, string> = {
-  trigger: 'Entry Trigger', action: 'Send Message', condition: 'Branch',
-  wait: 'Wait / Delay', goal: 'Conversion Goal'
-};
 
 // Wait-node delay input. CONTINUOUS journeys use a RELATIVE offset (+N min/hours/days,
 // per the PDF "+2h / +24h" format) since each user runs on their own clock; the value is
@@ -720,14 +711,6 @@ function WaitDelayInput({ nodeForm, setNodeForm, continuous }: WaitDelayInputPro
   );
 }
 
-const CHANNEL_CONFIG: Record<string, { color: string; icon: LucideIcon; label: string }> = {
-  whatsapp: { color: '#25d366', icon: MessageCircle, label: 'WhatsApp' },
-  email: { color: 'var(--red)', icon: Mail, label: 'Email' },
-  sms: { color: 'var(--orange)', icon: Smartphone, label: 'SMS' },
-  push: { color: 'var(--purple)', icon: Bell, label: 'Push' },
-  rcs: { color: 'var(--yellow)', icon: MessageSquare, label: 'RCS' },
-  web: { color: 'var(--brand-primary)', icon: Globe, label: 'Web' }
-};
 const STATUS_CONFIG: Record<string, { color: string; bg: string; label: string }> = {
   active: { color: 'var(--green)', bg: 'var(--green-dim)', label: 'Active' },
   draft: { color: 'var(--orange)', bg: 'var(--orange-dim)', label: 'Draft' },
@@ -1947,25 +1930,8 @@ export default function Journeys() {
             onLoadEntries={() => loadEntries(selected, 1, '')}
             onLoadDelivery={() => { void loadNodeAnalytics(selected); }}
             flowSlot={(<>
-            {/* Visual Flow Canvas */}
-            <div className="card" style={{ padding: 0, overflow: 'hidden' }}>
-              <div className="flex justify-between items-center" style={{ padding: '16px 20px', borderBottom: '1px solid var(--border-color)' }}>
-                <div className="flex items-center gap-2">
-                  <Layers size={16} color="var(--text-secondary)" />
-                  <span className="font-semibold text-secondary" style={{ fontSize: 14, textTransform: 'uppercase', letterSpacing: '0.5px' }}>
-                    Flow builder
-                  </span>
-                  <span className="badge badge-gray">{nodes.length} {nodes.length === 1 ? 'step' : 'steps'}</span>
-                </div>
-                <div className="flex items-center gap-4">
-                  <div className="flex gap-3" style={{ fontSize: 11, color: 'var(--text-muted)' }}>
-                    {Object.entries(NODE_COLORS).map(([type, color]) => (
-                      <span key={type} className="flex items-center gap-1">
-                        <span style={{ width: 8, height: 8, borderRadius: 2, background: color }} />
-                        {type}
-                      </span>
-                    ))}
-                  </div>
+            {/* Visual Flow Canvas — frame, connectors and step headers shared with the archive copy (FlowCanvas.tsx) */}
+            <FlowCanvasFrame steps={nodes.length} actions={(<>
                   {!isJourneyStarted && (
                     <>
                       <button
@@ -1984,10 +1950,7 @@ export default function Journeys() {
                       </button>
                     </>
                   )}
-                </div>
-              </div>
-
-              <div style={{ padding: '24px 32px', background: 'linear-gradient(180deg, var(--bg-secondary) 0%, var(--bg-card) 100%)', minHeight: 200 }}>
+            </>)}>
                 {nodes.length === 0 ? (
                   <div className="empty" style={{ padding: '40px 20px' }}>
                     <GitBranch size={40} color="var(--text-muted)" style={{ opacity: 0.3 }} />
@@ -1998,10 +1961,8 @@ export default function Journeys() {
                   // One column, one card per step — the graph reads top to bottom.
                   <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 560px)', justifyContent: 'center', gap: 14, alignItems: 'start' }}>
                     {nodes.map((node, i) => {
-                      const Icon = NODE_ICONS[node.type] || Target;
                       const channelConf = node.data?.channel ? CHANNEL_CONFIG[node.data.channel.toLowerCase()] : null;
                       const nodeStats = nodeAnalyticsMap[node.id] || {};
-                      const hasSent = nodeStats.action_sent > 0;
                       const nStats = detail?.node_stats?.[node.id];
                       // Draft → all nodes grey. Any started status → all nodes coloured & clickable.
                       const isNodeActive = isJourneyStarted;
@@ -2018,16 +1979,6 @@ export default function Journeys() {
                       const color = isNodeActive
                         ? (NODE_COLORS[node.type] || 'var(--text-tertiary)')
                         : '#9ca3af';
-
-                      // Audience notes on the card. A step may be limited to one track, and a
-                      // WhatsApp step reaches Indian numbers only — everyone else gets the rest
-                      // channel (node.data.restChannel, email by default). The sending logic lives
-                      // in the backend; this only says so on the card.
-                      const nodeTrack = node.data?.track || 'all';
-                      const isWhatsApp = (node.data?.channel || '').toLowerCase() === 'whatsapp';
-                      const restChannel = (node.data?.restChannel || 'email').toLowerCase();
-                      const trackNote = nodeTrack === 'indian' ? '🇮🇳 Indian only' : nodeTrack === 'rest' ? '🌍 Rest of World only' : null;
-                      const restPairNote = isWhatsApp && nodeTrack === 'all' ? `🌍 Rest of World gets ${restChannel}` : null;
 
                       const key = node.id;
                       const isExpanded = expandedNode === key;
@@ -2163,158 +2114,19 @@ export default function Journeys() {
                               animation: isCurrentSimNode ? 'simPulse 1.5s ease-in-out infinite' : 'none',
                             }}
                           >
-                            <div className="flex items-center gap-3">
-                              {/* Node icon */}
-                              <div className="flex items-center justify-center shrink-0" style={{
-                                width: 40, height: 40, borderRadius: 10,
-                                background: color + '12', color
-                              }}>
-                                <Icon size={20} />
-                              </div>
-
-                              {/* Node content */}
-                              <div style={{ flex: 1, minWidth: 0 }}>
-                                <div className="flex items-center gap-2 flex-wrap">
-                                  <span style={{ fontSize: 10, fontWeight: 700, textTransform: 'uppercase', letterSpacing: '0.5px', color, lineHeight: 1 }}>
-                                    {NODE_LABELS[node.type] || node.type}
-                                  </span>
-                                  {nodeLifecycle && (() => {
-                                    // Continuous (GTM) journeys are always-on: their nodes never reach
-                                    // 'completed' — they stay 'running' forever, waiting for the next
-                                    // event to trigger. A neutral pulsing "RUNNING" reads as "pending/
-                                    // stuck" even after every message has been sent, so for continuous
-                                    // journeys we relabel 'running' as a green "LIVE" (active + delivered,
-                                    // always listening). The per-node sent/opened stats show below it.
-                                    const isContinuous = detail?.journey_type === 'gtm';
-                                    const lcConfig = {
-                                      PENDING:    { bg: 'rgba(156,163,175,0.15)', color: '#9ca3af',  dot: false, label: 'PENDING'     },
-                                      RUNNING:    isContinuous
-                                        ? { bg: 'rgba(34,197,94,0.14)', color: '#22c55e', dot: true, label: 'LIVE' }
-                                        : { bg: color + '20',           color,            dot: true, label: 'RUNNING' },
-                                      SENDING:    { bg: 'rgba(59,130,246,0.15)',  color: '#3b82f6',  dot: true,  label: 'SENDING'     },
-                                      WAITING:    { bg: 'rgba(251,146,60,0.15)',  color: '#fb923c',  dot: false, label: 'WAITING'     },
-                                      MONITORING: { bg: 'rgba(139,92,246,0.15)', color: '#8b5cf6',  dot: true,  label: 'MONITORING'  },
-                                      PAUSED:     { bg: 'rgba(251,146,60,0.15)', color: '#fb923c',  dot: false, label: 'PAUSED'      },
-                                      COMPLETED:  { bg: 'rgba(34,197,94,0.12)',  color: '#22c55e',  dot: false, label: '✓ DONE'      },
-                                    }[nodeLifecycle] || { bg: 'rgba(156,163,175,0.15)', color: '#9ca3af', dot: false, label: nodeLifecycle };
-                                    return (
-                                      <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4, padding: '2px 8px', borderRadius: 20, fontSize: 9, fontWeight: 800, background: lcConfig.bg, color: lcConfig.color, letterSpacing: '0.8px', textTransform: 'uppercase' }}>
-                                        {lcConfig.dot && <span style={{ width: 5, height: 5, borderRadius: '50%', background: lcConfig.color, display: 'inline-block', animation: 'simDot 1s ease-in-out infinite' }} />}
-                                        {lcConfig.label}
-                                      </span>
-                                    );
-                                  })()}
-                                  {(() => {
-                                    const effChannel = node.data?.channel;
-                                    const effConf = effChannel ? CHANNEL_CONFIG[effChannel.toLowerCase()] : null;
-                                    const EffIcon = effConf?.icon as LucideIcon;
-                                    return effConf ? (
-                                      <span style={{
-                                        display: 'inline-flex', alignItems: 'center', gap: 3,
-                                        padding: '2px 8px', borderRadius: 12, fontSize: 10, fontWeight: 600,
-                                        background: effConf.color + '12', color: effConf.color
-                                      }}>
-                                        <EffIcon size={10} /> {effConf.label}
-                                      </span>
-                                    ) : null;
-                                  })()}
-                                  {trackNote && (
-                                    <span style={{ padding: '2px 8px', borderRadius: 12, fontSize: 10, fontWeight: 600, background: nodeTrack === 'indian' ? '#FF993318' : '#3B82F618', color: nodeTrack === 'indian' ? '#FF9933' : '#3B82F6' }}>{trackNote}</span>
-                                  )}
-                                  {restPairNote && (
-                                    <span style={{ padding: '2px 8px', borderRadius: 12, fontSize: 10, fontWeight: 600, background: '#3B82F618', color: '#3B82F6' }}>{restPairNote}</span>
-                                  )}
-                                  {node.data?.timing && (
-                                    <span className="flex items-center gap-0.5" style={{ fontSize: 10, color: 'var(--text-muted)' }}>
-                                      <Clock size={10} /> {node.data.timing}
-                                    </span>
-                                  )}
-                                </div>
-                                {node.data?.label && (
-                                  <div className="font-medium" style={{ fontSize: 13, color: 'var(--text-primary)', marginTop: 4 }}>{node.data.label}</div>
-                                )}
-                                {/* Show mapped template name on action nodes */}
-                                {node.type === 'action' && (() => {
-                                  const tpl = getNodeTemplate(node);
-                                  return tpl ? (
-                                    <div style={{ fontSize: 10, color: 'var(--text-tertiary)', marginTop: 2, display: 'flex', alignItems: 'center', gap: 4 }}>
-                                      <Mail size={9} /> {tpl.name}{tpl.subject ? ` — ${tpl.subject}` : ''}
-                                    </div>
-                                  ) : null;
-                                })()}
-                                {/* AI-ranked vs fallback badge — flags nodes where Claude didn't run */}
-                                {node.type === 'action' && (() => {
-                                  const src = detail?.node_ranking_sources?.[node.id];
-                                  if (!src) return null;
-                                  const isClaude = src === 'claude';
-                                  return (
-                                    <div style={{
-                                      marginTop: 4, display: 'inline-flex', alignItems: 'center', gap: 4,
-                                      fontSize: 10, fontWeight: 700, padding: '2px 8px', borderRadius: 8,
-                                      background: isClaude ? 'rgba(139,92,246,0.1)' : 'rgba(251,146,60,0.12)',
-                                      color: isClaude ? '#8b5cf6' : '#f97316',
-                                      border: `1px solid ${isClaude ? 'rgba(139,92,246,0.25)' : 'rgba(251,146,60,0.3)'}`,
-                                    }}>
-                                      {isClaude ? '✨ AI-ranked' : '⚠ Fallback ranking (Claude unavailable)'}
-                                    </div>
-                                  );
-                                })()}
-                                {backendStatus !== 'pending' && node.type !== 'wait' && node.type !== 'trigger' && nStats && (
-                                <div className="flex gap-2 flex-wrap" style={{ fontSize: 10, marginTop: 6 }}>
-                                    {nStats.active > 0 && (
-                                      <span style={{ display: 'inline-flex', alignItems: 'center', gap: 2, padding: '2px 6px', borderRadius: 8, background: 'rgba(59,130,246,0.1)', color: '#3b82f6', fontWeight: 700 }}>
-                                        {fmt(nStats.active)} active
-                                      </span>
-                                    )}
-                                    {nStats.exited_booked > 0 && (
-                                      <span style={{ display: 'inline-flex', alignItems: 'center', gap: 2, padding: '2px 6px', borderRadius: 8, background: 'rgba(34,197,94,0.1)', color: '#22c55e', fontWeight: 700 }}>
-                                        {fmt(nStats.exited_booked)} booked
-                                      </span>
-                                    )}
-                                    {(nodeUnsubCountsMap[node.id] || 0) > 0 && (
-                                      <span style={{ display: 'inline-flex', alignItems: 'center', gap: 2, padding: '2px 6px', borderRadius: 8, background: 'rgba(239,68,68,0.1)', color: '#ef4444', fontWeight: 700 }}>
-                                        {fmt(nodeUnsubCountsMap[node.id])} unsub
-                                      </span>
-                                    )}
-                                    {nStats.completed > 0 && (
-                                      <span style={{ display: 'inline-flex', alignItems: 'center', gap: 2, padding: '2px 6px', borderRadius: 8, background: 'rgba(156,163,175,0.1)', color: '#9ca3af', fontWeight: 700 }}>
-                                        {fmt(nStats.completed)} done
-                                      </span>
-                                    )}
-                                    {nStats.exited > 0 && (
-                                      <span title="Exited here (purchased / unsubscribed)" style={{ display: 'inline-flex', alignItems: 'center', gap: 2, padding: '2px 6px', borderRadius: 8, background: 'rgba(245,158,11,0.12)', color: '#f59e0b', fontWeight: 700 }}>
-                                        {fmt(nStats.exited)} exited
-                                      </span>
-                                    )}
-                                  </div>
-                                )}
-                              </div>
-
-
-                              {/* Trigger node: already-unsub chip from journey-segment pre_existing_unsub */}
-                              {node.type === 'trigger' && stats.pre_existing_unsub > 0 && (
-                                <span style={{
-                                  display: 'inline-flex', alignItems: 'center', gap: 3, flexShrink: 0,
-                                  padding: '3px 8px', borderRadius: 8, fontSize: 10,
-                                  background: 'rgba(239,68,68,0.08)', color: '#ef4444',
-                                  fontWeight: 700, border: '1px solid rgba(239,68,68,0.2)',
-                                }}>
-                                  {fmt(stats.pre_existing_unsub)} already unsub
-                                </span>
-                              )}
-
-                              {/* Sent count — pinned to the right; the per-state pills sit under the text */}
-                              {backendStatus !== 'pending' && node.type !== 'wait' && node.type !== 'trigger' && hasSent && (
-                                <div className="flex items-center gap-3 shrink-0">
-                                  {hasSent && (
-                                    <div className="text-right shrink-0">
-                                      <div style={{ fontSize: 16, fontWeight: 700, color: 'var(--text-primary)' }}>{fmt(nodeStats.action_sent)}</div>
-                                      <div style={{ fontSize: 10, color: 'var(--text-muted)', textTransform: 'uppercase' }}>sent</div>
-                                    </div>
-                                  )}
-                                </div>
-                              )}
-
+                            <FlowNodeHeader
+                              node={node}
+                              color={color}
+                              lifecycle={nodeLifecycle}
+                              pending={backendStatus === 'pending'}
+                              continuous={detail?.journey_type === 'gtm'}
+                              template={node.type === 'action' ? getNodeTemplate(node) : null}
+                              rankingSource={detail?.node_ranking_sources?.[node.id]}
+                              people={nStats}
+                              unsub={nodeUnsubCountsMap[node.id] || 0}
+                              preExistingUnsub={Number(stats.pre_existing_unsub) || 0}
+                              sent={nodeStats.action_sent || 0}
+                            >
                               {/* Refresh button — action nodes currently sending/running */}
                               {node.type === 'action' && (backendStatus === 'sending' || backendStatus === 'running') && (
                                 <button
@@ -2361,7 +2173,7 @@ export default function Journeys() {
                               {backendStatus !== 'pending' && (
                                 <ChevronDown size={14} color="var(--text-muted)" style={{ transform: isExpanded ? 'rotate(180deg)' : 'none', transition: '0.2s' }} />
                               )}
-                            </div>
+                            </FlowNodeHeader>
 
                             {/* Expanded details */}
                             {isExpanded && (
@@ -2519,31 +2331,15 @@ export default function Journeys() {
                                 {node.type === 'action' && (() => {
                                   const camp = nodeCampaignMap?.[node.id];
                                   const nc        = nodeEntryCountsMap[node.id];
-                                  // WhatsApp nodes log to whatsapp_send_log (sent/failed) + synced ChatHead
-                                  // broadcast counters (delivered/opened/clicked) — NOT email_send_log. So a
-                                  // WhatsApp node reads from whatsapp_by_node instead of the email maps below.
-                                  const isWa      = (node.data?.channel || '').toLowerCase() === 'whatsapp';
-                                  const wa        = isWa ? (campaignData?.whatsapp_by_node?.[node.id] || {}) : null;
-                                  const sent      = wa ? (wa.sent || 0)      : (campaignData?.sent_by_node?.[node.id] ?? camp?.sent ?? (Number.isFinite(parseInt(String(nodeStats?.action_sent ?? ''), 10)) ? parseInt(String(nodeStats?.action_sent), 10) : 0));
-                                  const read      = wa ? (wa.opened || 0)    : (campaignData?.opens?.[node.id] ?? camp?.read ?? (parseInt(nodeStats?.action_read as unknown as string) || 0));
-                                  const clicked   = wa ? (wa.clicked || 0)   : (campaignData?.clicks?.[node.id] ?? campaignData?.gtm_clicks?.[node.id] ?? camp?.clicked ?? (parseInt(nodeStats?.action_clicked as unknown as string) || 0));
-                                  // Bot-filtered (Phase 1): human_* = ≥bot_window_sec after send; landed = real GTM website hit
-                                  const humanRead   = isWa ? undefined : campaignData?.human_opens?.[node.id];
-                                  const humanClick  = isWa ? undefined : campaignData?.human_clicks?.[node.id];
-                                  const landedClick = isWa ? undefined : campaignData?.landed_clicks?.[node.id];
-                                  const bounced   = wa ? 0 : (campaignData?.bounced_by_node?.[node.id] ?? camp?.bounced ?? (parseInt(nodeStats?.action_bounced as unknown as string) || 0));
-                                  const delivered = wa ? (wa.delivered || 0) : (campaignData?.delivered_by_node?.[node.id] ?? camp?.delivered ?? (parseInt(nodeStats?.action_delivered as unknown as string) || 0));
-                                  const failed    = wa ? (wa.failed || 0)    : (parseInt(nodeStats?.action_failed as unknown as string) || camp?.failed || 0);
-                                  const blocked   = parseInt(nodeStats?.action_blocked as unknown as string) || 0;
-                                  // Per-node active entries count (from journey_entries, already in detail)
+                                  // Same numbers the archive copy shows — see StepStatsCard.stepMetrics.
                                   const qWaiting = detail?.node_stats?.[node.id]?.active || 0;
+                                  const m         = stepMetrics(node, campaignData, camp, nodeStats as Record<string, number>, qWaiting);
+                                  const blocked   = m.blocked;
                                   const ch = (node.data?.channel || '').toLowerCase();
                                   const liveQ = queueStats?.[ch === 'whatsapp' ? 'whatsapp' : ch] || null;
                                   const nodeChannel = node.data?.channel || '';
                                   const nodeTemplateId = node.data?.templateId || node.data?.emailTemplateId || node.data?.whatsappTemplateId || node.data?.smsTemplateId;
                                   const missingConfig = !nodeChannel || !nodeTemplateId;
-                                  const openRate  = sent > 0 && read > 0 ? ((read / sent) * 100).toFixed(1) : null;
-                                  const clickRate = sent > 0 && clicked > 0 ? ((clicked / sent) * 100).toFixed(1) : null;
                                   const isTechOpen = !!techExpanded[node.id];
                                   return (
                                     <div className="mt-3">
@@ -2558,57 +2354,9 @@ export default function Journeys() {
                                         </div>
                                       )}
 
-                                      {/* Primary stats — SENT | PENDING | OPENED | CLICKED */}
-                                      {/* OPENED and CLICKED shimmer only while the delivery report (campaign-analytics, their source) loads —
-                                          not the slow full analytics call, which can take 20 s+ on a big journey and never feeds them */}
-                                      <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr 1fr', gap: 8, marginBottom: 8 }}>
-                                        {[
-                                          { label: 'SENT',    value: sent,          color: sent > 0 ? 'var(--green)' : 'var(--text-muted)', sub: null,                              shimmer: false },
-                                          { label: 'PENDING', value: qWaiting || 0, color: qWaiting > 0 ? '#f59e0b' : 'var(--text-muted)', sub: null,                              shimmer: false },
-                                          { label: 'OPENED',  value: read,          color: read > 0 ? '#3b82f6' : 'var(--text-muted)',    sub: openRate  ? `${openRate}%`  : null, shimmer: deliveryLoading,
-                                            extra: (humanRead != null ? [{ label: 'Human', value: humanRead, color: '#3b82f6' }] : []) },
-                                          { label: 'CLICKED', value: clicked,       color: clicked > 0 ? '#8b5cf6' : 'var(--text-muted)', sub: clickRate ? `${clickRate}%` : null, shimmer: deliveryLoading,
-                                            extra: [
-                                              ...(humanClick  != null ? [{ label: 'Human',  value: humanClick,  color: '#8b5cf6' }] : []),
-                                              ...(landedClick != null ? [{ label: 'Landed', value: landedClick, color: '#22c55e' }] : []),
-                                            ] },
-                                        ].map(m => (
-                                          <div key={m.label} style={{ background: 'var(--bg-secondary)', borderRadius: 10, padding: '12px 8px', textAlign: 'center', border: '1px solid var(--border-color)' }}>
-                                            {m.shimmer ? (
-                                              <>
-                                                <div className="skeleton" style={{ width: 56, height: 22, borderRadius: 4, margin: '0 auto 6px' }} />
-                                                <div style={{ fontSize: 9, fontWeight: 700, color: 'var(--text-muted)', letterSpacing: '0.5px' }}>{m.label}</div>
-                                              </>
-                                            ) : (
-                                              <>
-                                                <div style={{ fontSize: 20, fontWeight: 700, color: m.color }}>{fmt(m.value)}</div>
-                                                <div style={{ fontSize: 9, fontWeight: 700, color: 'var(--text-muted)', letterSpacing: '0.5px', marginTop: 2 }}>{m.label}</div>
-                                                {m.sub && <div style={{ fontSize: 10, color: m.color, marginTop: 2, fontWeight: 600 }}>{m.sub} rate</div>}
-                                                {m.extra && m.extra.map(e => (
-                                                  <div key={e.label} title="Bot-filtered: Human = clicked/opened after the scanner window; Landed = reached the website (GTM)"
-                                                    style={{ fontSize: 9.5, color: e.color, marginTop: 2, fontWeight: 600 }}>
-                                                    {e.label}: {fmt(e.value)}
-                                                  </div>
-                                                ))}
-                                              </>
-                                            )}
-                                          </div>
-                                        ))}
-                                      </div>
-
-                                      {/* Secondary stats — DELIVERED | FAILED | BOUNCED */}
-                                      <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: 8, marginBottom: 8 }}>
-                                        {[
-                                          { label: 'DELIVERED', value: delivered, color: delivered > 0 ? '#22c55e' : 'var(--text-muted)' },
-                                          { label: 'FAILED',    value: failed,    color: failed > 0 ? 'var(--red)' : 'var(--text-muted)' },
-                                          { label: 'BOUNCED',   value: bounced,   color: bounced > 0 ? 'var(--orange)' : 'var(--text-muted)' },
-                                        ].map(m => (
-                                          <div key={m.label} style={{ background: 'var(--bg-secondary)', borderRadius: 10, padding: '10px 8px', textAlign: 'center', border: '1px solid var(--border-color)' }}>
-                                            <div style={{ fontSize: 17, fontWeight: 700, color: m.color }}>{fmt(m.value)}</div>
-                                            <div style={{ fontSize: 9, fontWeight: 700, color: 'var(--text-muted)', letterSpacing: '0.5px', marginTop: 2 }}>{m.label}</div>
-                                          </div>
-                                        ))}
-                                      </div>
+                                      {/* SENT | PENDING | OPENED | CLICKED, DELIVERED | FAILED | BOUNCED, contacts reached.
+                                          OPENED/CLICKED shimmer only while the delivery report (their source) loads. */}
+                                      <StepStatsCard m={m} engagementLoading={deliveryLoading} reached={nc?.triggered} booked={nodeConversions?.[node.id]?.converted ?? 0} />
 
                                       {/* Blocked contacts warning */}
                                       {blocked > 0 && (
@@ -2621,24 +2369,6 @@ export default function Journeys() {
                                               Retry
                                             </button>
                                           </div>
-                                        </div>
-                                      )}
-
-                                      {/* Journey context — plain English */}
-                                      {nc && nc.triggered > 0 && (
-                                        <div style={{ marginBottom: 8, padding: '6px 10px', borderRadius: 8, background: 'var(--bg-secondary)', border: '1px solid var(--border-color)', fontSize: 12 }}>
-                                          <span style={{ color: 'var(--text-tertiary)' }}>
-                                            <strong style={{ color: '#3b82f6' }}>{fmt(nc.triggered)}</strong> contacts reached this step
-                                          </span>
-                                          {(() => {
-                                            const bookedCount = nodeConversions?.[node.id]?.converted ?? 0;
-                                            if (bookedCount === 0) return null;
-                                            return (
-                                              <span style={{ color: 'var(--text-tertiary)' }}>
-                                                {' · '}<strong style={{ color: 'var(--purple)' }}>{fmt(bookedCount)}</strong> booked after this email
-                                              </span>
-                                            );
-                                          })()}
                                         </div>
                                       )}
 
@@ -2831,8 +2561,7 @@ export default function Journeys() {
                     )}
                   </div>
                 )}
-              </div>
-            </div>
+            </FlowCanvasFrame>
             </>)}
             advancedSlot={(<>
         {/* ── Scheduled Start Countdown ────────────────────────── */}

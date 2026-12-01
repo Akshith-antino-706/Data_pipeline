@@ -337,14 +337,30 @@ class JourneyService {
    *   counts     also return per-tab counts, a summary and the channel options (one extra pass)
    * Everything is parameterised; nothing from the query string is interpolated.
    */
-  static async getAll({ status, audience, page = 1, limit = 20, q, tab, type, channel, businessType, sort, light = false, counts = false }: {
+  static async getAll({ status, audience, page = 1, limit = 20, q, tab, type, channel, businessType, sort, light = false, counts = false, archive }: {
     status?: string; audience?: string; page?: number; limit?: number; q?: string; tab?: string; type?: string; channel?: string;
     businessType?: string; sort?: string; light?: boolean; counts?: boolean;
+    /**
+     * Journey list ∪ the S3 archive: `ids` = every archived journey; `rows` = the archived
+     * journey_flows rows of the ones no longer in the database. Those rows go through the same
+     * filters, tabs, counts, sort and paging as live ones. Each row then carries
+     * `source` ('live' | 'archive') and `archived` (has an archive copy).
+     */
+    archive?: { ids: number[]; rows: Array<Record<string, unknown>> };
   } = {}) {
     const safeLimit = Math.max(1, Math.min(Math.trunc(limit) || 20, 1000));
     const safePage = Math.max(1, Math.trunc(page) || 1);
     const offset = (safePage - 1) * safeLimit;
     const params: unknown[] = [];
+    // Archived-only journeys become rows of the journey_flows type ($1), skipping any id still live.
+    const union = !!archive?.rows.length;
+    if (union) params.push(JSON.stringify(archive!.rows));
+    const flows = union
+      ? `(SELECT j0.*, 'live'::text AS source FROM journey_flows j0
+          UNION ALL
+          SELECT a.*, 'archive'::text AS source FROM jsonb_populate_recordset(NULL::journey_flows, $1::jsonb) a
+           WHERE NOT EXISTS (SELECT 1 FROM journey_flows x WHERE x.journey_id = a.journey_id))`
+      : 'journey_flows';
     const base: string[] = ['1=1'];
 
     if (status) { params.push(status); base.push(`jf.status = $${params.length}`); }
@@ -389,7 +405,7 @@ class JourneyService {
     };
     const orderBy = sort && SORT_SQL[sort] ? SORT_SQL[sort] : 'jf.updated_at DESC';
 
-    const from = `FROM journey_flows jf
+    const from = `FROM ${flows} jf
       LEFT JOIN segment_definitions sd ON sd.segment_id = jf.segment_id
       LEFT JOIN funnel_stages fs ON fs.stage_id = sd.stage_id
       LEFT JOIN custom_segments cs ON cs.id = jf.custom_segment_id`;
@@ -399,7 +415,7 @@ class JourneyService {
       ? `jf.journey_id, jf.name, jf.description, jf.status, jf.audience, jf.journey_type, jf.trigger_event, jf.trigger_source,
          jf.scheduled_start_at, jf.snapshot_count, jf.test_mode, jf.total_entries, jf.total_conversions, jf.total_exits,
          jf.conversion_rate, jf.created_at, jf.updated_at, jf.segment_id, jf.custom_segment_id,
-         ${channelsSql} AS channels`
+         ${channelsSql} AS channels${union ? ', jf.source' : ''}`
       : 'jf.*';
 
     const [countRes, rowsRes, metaRes] = await Promise.all([
@@ -436,7 +452,16 @@ class JourneyService {
     const result: {
       data: U1JourneyListRow[]; total: number; page: number; limit: number;
       counts?: Record<string, number>; summary?: { total: number; active: number; totalEntries: number; avgConversion: number }; channels?: string[];
+      archive?: { archived: number; archive_only: number };
     } = { data: rowsRes.rows, total: parseInt(countRes.rows[0]?.count ?? '0', 10) || 0, page: safePage, limit: safeLimit };
+    if (archive) {
+      const archivedIds = new Set(archive.ids.map(Number));
+      result.data = rowsRes.rows.map(r => {
+        const row = r as U1JourneyListRow & { source?: string };
+        return { ...row, source: row.source === 'archive' ? 'archive' : 'live', archived: archivedIds.has(Number(row.journey_id)) };
+      });
+      result.archive = { archived: archivedIds.size, archive_only: archive.rows.length };
+    }
     if (metaRes) {
       const m = metaRes.rows[0] ?? {};
       const n = (v: unknown) => { const x = parseFloat(String(v ?? '0')); return Number.isFinite(x) ? x : 0; };

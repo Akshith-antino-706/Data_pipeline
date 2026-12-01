@@ -591,3 +591,37 @@ describe('getAll — server-side list filters', () => {
     expect(list).not.toContain('DROP');
   });
 });
+
+describe('getAll — database ∪ S3 archive', () => {
+  const sqlOf = (i: number) => String(m.query.mock.calls[i][0]);
+  const archivedRow = { journey_id: 900, name: 'Old promo', status: 'completed', nodes: [{ id: 'n1', data: { channel: 'email' } }] };
+  it('archived-only rows join the same query as journey_flows rows ($1), skipping ids still live; every row gets source + archived', async () => {
+    m.query.mockReset();
+    m.query.mockImplementation(async (sql: string) => ({ rows: sql.includes('COUNT(*)') ? [{ count: '2' }]
+      : [{ journey_id: 900, source: 'archive' }, { journey_id: 532, source: 'live' }, { journey_id: 7, source: 'live' }] }));
+    const r = await JourneyService.getAll({ tab: 'completed', light: true, archive: { ids: [532, 900], rows: [archivedRow] } });
+    const list = sqlOf(1);
+    expect(list).toContain('jsonb_populate_recordset(NULL::journey_flows, $1::jsonb)');
+    expect(list).toContain('WHERE NOT EXISTS (SELECT 1 FROM journey_flows x WHERE x.journey_id = a.journey_id)');
+    expect(list).toContain(', jf.source');
+    expect(list).toContain("jf.status = 'completed'");
+    expect(sqlOf(0)).toContain('jsonb_populate_recordset');            // the total counts archived rows too
+    expect(m.query.mock.calls[1][1]).toEqual([JSON.stringify([archivedRow]), 20, 0]);
+    expect(r.data).toEqual([
+      { journey_id: 900, source: 'archive', archived: true },
+      { journey_id: 532, source: 'live', archived: true },
+      { journey_id: 7, source: 'live', archived: false },
+    ]);
+    expect(r.archive).toEqual({ archived: 2, archive_only: 1 });
+  });
+  it('nothing archived-only: plain journey_flows query, rows still marked; filters keep their numbering', async () => {
+    m.query.mockReset();
+    m.query.mockImplementation(async (sql: string) => ({ rows: sql.includes('COUNT(*)') ? [{ count: '1' }] : [{ journey_id: 532 }] }));
+    const r = await JourneyService.getAll({ status: 'completed', archive: { ids: [532], rows: [] } });
+    expect(sqlOf(1)).not.toContain('jsonb_populate_recordset');
+    expect(sqlOf(1)).toContain('FROM journey_flows jf');
+    expect(m.query.mock.calls[1][1]).toEqual(['completed', 20, 0]);
+    expect(r.data).toEqual([{ journey_id: 532, source: 'live', archived: true }]);
+    expect(r.archive).toEqual({ archived: 1, archive_only: 0 });
+  });
+});

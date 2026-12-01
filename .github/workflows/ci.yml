@@ -4,6 +4,8 @@ name: CI
 on:
   pull_request:
     branches: [main]
+  # deploy.yml runs these same checks on the merged commit before it deploys.
+  workflow_call:
 
 permissions:
   contents: read

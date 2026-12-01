@@ -35,6 +35,7 @@ export function archiveGaps(tables: Record<string, unknown>, extras: Record<stri
   if (!has('journey_node_rankings')) gaps.push('AI-ranking badge');
   if (!has('journey_skip_log')) gaps.push('pre-send skips');
   if (!extras?.channel_messages) gaps.push('WhatsApp / SMS / RCS message previews');
+  if (!extras?.node_conversions) gaps.push('“booked after this email” per step');
   return gaps;
 }
 

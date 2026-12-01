@@ -426,4 +426,20 @@ describe('Journeys list: archive chip', () => {
     await screen.findByText('AD Activities');
     expect(screen.queryByText('Archived')).toBeNull();
   });
+
+  it('list ∪ archive: rows carry source/archived; an archive-only row opens the archive and cannot be deleted', async () => {
+    mockList([
+      J(900, 'Old promo', 'completed', { source: 'archive', archived: true }),   // no longer in the database
+      J(527, 'AD Activities', 'completed', { source: 'live', archived: true }),
+      J(528, 'SG Activities', 'completed', { source: 'live', archived: false }),
+    ]);
+    vi.mocked(api.getArchivedJourneyIds).mockResolvedValue({ data: [] });       // the row flags win over the ids call
+    window.history.replaceState(null, '', '/journeys?status=completed');
+    renderPage();
+    await waitFor(() => expect(screen.getAllByText('Archived')).toHaveLength(2));
+    expect(screen.queryByRole('button', { name: 'Delete Old promo' })).toBeNull();
+    expect(screen.getByRole('button', { name: 'Delete AD Activities' })).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Old promo' }));
+    expect(nav.replace).toHaveBeenCalledWith('/journeys/archive/900');
+  });
 });
