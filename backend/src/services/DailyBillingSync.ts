@@ -354,9 +354,6 @@ class DailyBillingSync {
 
     // Get the set of unified_ids that were touched today
     // (either newly linked or had records upserted)
-    const idFilter = affectedIds && affectedIds.length > 0
-      ? `AND uc.id = ANY($1)`
-      : '';
     const idParam = affectedIds && affectedIds.length > 0 ? [affectedIds] : [];
 
     // booking_status — only for affected contacts

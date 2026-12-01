@@ -27,11 +27,10 @@ const counts = await q.getJobCounts('waiting', 'delayed', 'paused', 'active');
 console.log(`queue "${CHANNEL}" counts:`, counts);
 console.log(`target journey_id=${JID}  mode=${CONFIRM ? 'REMOVE' : 'DRY RUN'}\n`);
 
-let cursor = 0, removed = 0, kept = 0, scannedPages = 0;
+let cursor = 0, removed = 0, kept = 0;
 while (true) {
   const jobs = await q.getJobs(['waiting', 'delayed', 'paused'], cursor, cursor + PAGE - 1);
   if (!jobs.length) break;
-  scannedPages++;
   for (const job of jobs) {
     if (!job) continue;
     if (Number(job.data?.journeyId) === JID) {

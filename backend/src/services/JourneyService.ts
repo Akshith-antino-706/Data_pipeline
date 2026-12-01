@@ -499,7 +499,7 @@ class JourneyService {
     // journey_events GROUP BY was ~62s on J369). GTM journeys skip this — their live
     // state is rebuilt from gtm_journey_entries in the gtm branch below. Any journey
     // not yet in the rollup (distribution_computed_at NULL) falls back to live.
-    let rollupByNode: Record<string, JourneyNodeStatsRow> = {};   // node_id → full rollup row (excludes __ALL__)
+    const rollupByNode: Record<string, JourneyNodeStatsRow> = {};   // node_id → full rollup row (excludes __ALL__)
     let rollupAll: JourneyNodeStatsRow | null = null;    // the __ALL__ summary row
     let usedRollup = false;
     if (!fresh && journey.journey_type !== 'gtm') {
@@ -623,7 +623,7 @@ class JourneyService {
     // scale with entry count (~1.36M for J369). Falls back to a live scan when
     // ?fresh=1 or the journey isn't in the rollup yet. GTM journeys skip this — their
     // live state is rebuilt from gtm_journey_entries in the gtm branch below.
-    let distMap: Record<string, JourneyNodeDistribution> = {}; // node_id → { snapshot, active, waiting, completed, exited_booked, exited_unsub }
+    const distMap: Record<string, JourneyNodeDistribution> = {}; // node_id → { snapshot, active, waiting, completed, exited_booked, exited_unsub }
     if (usedRollup) {
       for (const [nid, r] of Object.entries(rollupByNode)) distMap[nid] = {
         snapshot: +r.dist_snapshot || 0, active: +r.dist_active || 0, waiting: +r.dist_waiting || 0,
@@ -1193,7 +1193,7 @@ class JourneyService {
    * those same conditions apply to brand-new entries this same run — i.e. the
    * usual conditions behave identically on every node, including after a refresh.
    */
-  static async _refreshAddNew(journey: JourneyFlowRow, nodeMap: JourneyFlowNodeMap) {
+  static async _refreshAddNew(journey: JourneyFlowRow, _nodeMap: JourneyFlowNodeMap) {
     if (journey.status !== 'active') return;
     // FIXED-journey enrollment of late-joining segment members.
     //   processJourney (the only caller) runs ONLY for FIXED ('normal') journeys —
@@ -1387,8 +1387,8 @@ class JourneyService {
     const audienceChanged = fields.audience !== undefined;
     if ((segmentChanged || audienceChanged) && journey) {
       // Determine IDs from updated journey record
-      let customSegmentId = journey.custom_segment_id || null;
-      let stdSegmentId    = journey.segment_id || null;
+      const customSegmentId = journey.custom_segment_id || null;
+      const stdSegmentId    = journey.segment_id || null;
       const audience      = journey.audience || 'all';
       const firstNodeId   = (Array.isArray(journey.nodes) ? journey.nodes[0]?.id : null) || 'node_0';
 
@@ -1451,7 +1451,7 @@ class JourneyService {
     const nodes = (j.nodes || []).filter(n => n.id !== nodeId);
     const incoming = (j.edges || []).filter(e => e.target === nodeId).map(e => e.source);
     const outgoing = (j.edges || []).filter(e => e.source === nodeId).map(e => e.target);
-    let edges = (j.edges || []).filter(e => e.source !== nodeId && e.target !== nodeId);
+    const edges = (j.edges || []).filter(e => e.source !== nodeId && e.target !== nodeId);
     // Stitch: every incoming source → every outgoing target
     for (const s of incoming) {
       for (const t of outgoing) {
@@ -1635,7 +1635,7 @@ class JourneyService {
     else if (journey.audience === 'rest') where.push('uc.is_indian = false');
 
     let extra = '';
-    let params: unknown[] = [journeyId, startNodeId];
+    const params: unknown[] = [journeyId, startNodeId];
     if (mode === 'test_users') {
       // Match by canonical email — the 4 test users (Akshith / Anket / Vaibhav /
       // Alok) saved in /memory. unifiedIds override available for ad-hoc tests.
@@ -2016,9 +2016,9 @@ class JourneyService {
           || (rawChannel === 'whatsapp' ? currentNode.data?.whatsappTemplateId : null)
           || (rawChannel === 'sms' ? currentNode.data?.smsTemplateId : null)
           || (rawChannel === 'rcs' ? currentNode.data?.rcsTemplateCode : null);
-        let channel = rawChannel;
-        let templateId = rawTemplateId;
-        let autoPaired = false;
+        const channel = rawChannel;
+        const templateId = rawTemplateId;
+        const autoPaired = false;
         // WhatsApp is sent to EVERYONE — no is_indian / track gating and no rest→email
         // auto-pair. Every contact on a WhatsApp node receives the WhatsApp broadcast
         // regardless of track. (Email/SMS nodes are unaffected.) The previous behaviour
@@ -3501,7 +3501,8 @@ class JourneyService {
 
     if (dueEntries.length === 0) return { processed: 0, sent: 0, converted: 0, completed: 0 };
 
-    let processed = 0, sent = 0, converted = 0, completed = 0;
+    let processed = 0, converted = 0;
+    const completed = 0;
 
     for (const entry of dueEntries) {
       try {
@@ -3532,7 +3533,6 @@ class JourneyService {
         // We just need to make sure the journey gets processed.
         // Group by journey and process once per journey.
         processed++;
-        sent++;
       } catch (err) {
         console.error(`[DueEntries] Error processing entry ${entry.entry_id}: ${(err as Error).message}`);
       }

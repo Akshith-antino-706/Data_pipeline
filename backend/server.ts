@@ -1281,6 +1281,6 @@ try {
 ╚══════════════════════════════════════════════════╝
     `);
   });
-} catch (e) {
+} catch {
   console.log('  HTTPS not available (no SSL certs found)');
 }

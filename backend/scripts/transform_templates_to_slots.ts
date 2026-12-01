@@ -29,7 +29,7 @@ function findGridContaining(html: string, anchorText: string) {
   // The "outer" grid is the one with style="width: 100%; border-collapse: collapse"
   // immediately wrapping a <tr><td width="50%"... layout.
   const openMarker = 'style="width: 100%; border-collapse: collapse"';
-  let openMarkerIdx = html.lastIndexOf(openMarker, anchorIdx);
+  const openMarkerIdx = html.lastIndexOf(openMarker, anchorIdx);
   if (openMarkerIdx < 0) throw new Error(`Open marker not found before ${anchorText}`);
 
   // Step back to the actual `<table` start.
@@ -38,7 +38,7 @@ function findGridContaining(html: string, anchorText: string) {
 
   // Walk forward from tableStart, balancing <table>/</table> until depth returns to 0.
   let depth = 0;
-  let i = tableStart;
+  const i = tableStart;
   const re = /<\s*\/?\s*table\b/gi;
   re.lastIndex = i;
   let last;

@@ -112,7 +112,7 @@ export default class ProductService {
   }
 
   /** Generate HTML email body with product cards and images */
-  static generateProductEmailHTML({ products, heading, subheading, ctaText, ctaUrl, couponCode, segmentLabel }: ProductEmailHtmlOpts): string {
+  static generateProductEmailHTML({ products, heading, subheading, ctaText, ctaUrl, couponCode }: ProductEmailHtmlOpts): string {
     const productCards = products.map(p => {
       const hasDiscount = p.normalPrice > p.salePrice;
       const discount = hasDiscount ? Math.round((1 - p.salePrice / p.normalPrice) * 100) : 0;

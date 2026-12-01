@@ -3,7 +3,6 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import db from '../config/database.js';
 import { getConnection, enqueueGtmJourney } from './queue/index.js';
-import WelcomeEmailService from './WelcomeEmailService.js';
 import ChatHeadV1Service from './ChatHeadV1Service.js';
 import GupshupService from './GupshupService.js';
 import { SendTrackService } from './SendTrackService.js';

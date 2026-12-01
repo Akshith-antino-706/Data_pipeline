@@ -26,7 +26,7 @@
  */
 
 import { query } from '../config/database.js';
-import { filterMapByKey, isKeyBlocked } from '../config/blockedDestinations.js';
+import { filterMapByKey } from '../config/blockedDestinations.js';
 import type { BuildDataArgs, ContactId, DestinationConfig, RatingEntry, UtmOptions } from '../types/dayTemplates.js';
 
 export interface Day1Ranking {

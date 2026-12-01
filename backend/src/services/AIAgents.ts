@@ -108,7 +108,7 @@ Return JSON: { "subject": "...", "body": "...", "cta_text": "...", "cta_url": ".
     return result;
   },
 
-  _fallbackContent(seg: { priority?: string }, channel: string, tone: string): CopyContent {
+  _fallbackContent(seg: { priority?: string }, channel: string, _tone: string): CopyContent {
     const templates = {
       whatsapp: {
         Critical: { subject: '', body: `Hi {{first_name}}! 🌟 Special offer just for you — 20% off your next booking with Rayna Tours. Limited time! Book now: {{link}}`, cta_text: 'Book Now', cta_url: '{{link}}' },

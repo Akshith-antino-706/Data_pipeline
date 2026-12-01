@@ -484,7 +484,7 @@ export default class PopularityService {
    * Normalize whatever the popularity API returns into our internal shape.
    * The shape is intentionally lenient — drop in your real mapping here.
    */
-  static _normalize(raw: unknown, { productType, theme }: { productType: string | undefined; theme: string | null }): PopularProduct[] {
+  static _normalize(raw: unknown, { productType, theme: _theme }: { productType: string | undefined; theme: string | null }): PopularProduct[] {
     const list: RawPopularityItem[] = Array.isArray(raw) ? raw as RawPopularityItem[]
                : Array.isArray((raw as RawPopularityResponse | null)?.products)  ? (raw as RawPopularityResponse).products!
                : Array.isArray((raw as RawPopularityResponse | null)?.data)      ? (raw as RawPopularityResponse).data!

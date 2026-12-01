@@ -99,7 +99,7 @@ async function _fetchWithRetry(url: string, options: RequestInit, { timeoutMs = 
 
 function _extractJson(text: string): ClaudePickResponse {
   if (!text) throw new Error('Empty Claude response');
-  let s = text.replace(/```(?:json)?\s*/gi, '').replace(/```/g, '').trim();
+  const s = text.replace(/```(?:json)?\s*/gi, '').replace(/```/g, '').trim();
   const start = s.indexOf('{');
   if (start === -1) throw new Error('No opening brace');
   let depth = 0, end = -1, inStr = false, esc = false;
@@ -216,7 +216,7 @@ export async function computeCategoryPicks(category: string, { topN = 5 }: { top
   try {
     const claude = await _serialized(() => _callClaude(_buildPrompt(category, candidates)));
     const validIds = new Set(candidates.map(c => c.product_id));
-    let picked = claude.product_ids.filter(id => validIds.has(Number(id))).slice(0, topN).map(Number);
+    const picked = claude.product_ids.filter(id => validIds.has(Number(id))).slice(0, topN).map(Number);
     if (picked.length < topN) {
       const already = new Set(picked);
       for (const id of fallbackIds) {

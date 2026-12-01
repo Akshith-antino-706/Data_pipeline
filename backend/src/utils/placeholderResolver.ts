@@ -26,11 +26,6 @@ const SITE = (process.env.PUBLIC_SITE_URL || 'https://www.raynatours.com').repla
 // gives every non-/api path to the frontend — an unsubscribe link on SITE would 404.
 const UNSUB_SITE = (process.env.PUBLIC_UNSUB_URL || 'https://promotions.raynatours.com').replace(/\/+$/, '');
 
-// Fallback header image for WhatsApp templates that REQUIRE an `img` (header media) but the
-// send has no item/contact image (e.g. a manual/no-event broadcast). Set WA_DEFAULT_IMG to a
-// real, publicly-fetchable image URL — WhatsApp rejects a template whose header image is empty
-// or unreachable. This default is only used when nothing better resolves.
-const WA_DEFAULT_IMG = process.env.WA_DEFAULT_IMG || `${SITE}/rayna-og.jpg`;
 
 const esc = (s: unknown): string => String(s ?? '').replace(/[&<>"']/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch as '&' | '<' | '>' | '"' | "'"]));
 

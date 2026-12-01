@@ -88,7 +88,7 @@ Return JSON: { "subject": "...", "body": "...", "ctaText": "...", "ctaUrl": "htt
   }
 
   /** Rule-based fallback content generation */
-  static _generateFallbackContent(channel: string, segmentLabel: string, ctx: Record<string, unknown>, tone: string) {
+  static _generateFallbackContent(channel: string, segmentLabel: string, _ctx: Record<string, unknown>, _tone: string) {
     const templates: Record<string, Record<string, FallbackTemplate>> = {
       whatsapp: {
         'High Value': {

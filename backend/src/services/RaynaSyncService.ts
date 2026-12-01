@@ -150,23 +150,7 @@ class RaynaSyncService {
       for (let i = 0; i < rows.length; i += this.BATCH_SIZE) {
         const batch = rows.slice(i, i + this.BATCH_SIZE);
         await transaction(async (client) => {
-          const values: unknown[] = [];
-          const valueClauses = batch.map((row, rowIdx) => {
-            const placeholders = columns.map((col, colIdx) => {
-              let val = row[col];
-              if (typeof val === 'string') val = val.replace(/\0/g, '');
-              values.push(val ?? null);
-              return `$${rowIdx * columns.length + colIdx + 1}`;
-            });
-            return `(${placeholders.join(', ')})`;
-          });
 
-          // Use a CTE to check for existing rows by all 15 columns
-          const sql = `
-            INSERT INTO ${table} (${columns.join(', ')})
-            VALUES ${valueClauses.join(', ')}
-            ON CONFLICT DO NOTHING
-          `;
           // Since there's no unique constraint on all 15 cols, we use NOT EXISTS instead
           // Insert row-by-row with existence check
           for (const row of batch) {
@@ -175,9 +159,6 @@ class RaynaSyncService {
               if (typeof v === 'string') v = v.replace(/\0/g, '');
               return v ?? null;
             });
-            const whereClauses = columns.map((c, i) =>
-              vals[i] === null ? `${c} IS NULL` : `${c} = $${i + 1}`
-            ).join(' AND ');
             const filteredVals = vals.filter(v => v !== null);
             let paramIdx = 0;
             const whereClausesIndexed = columns.map((c, i) =>

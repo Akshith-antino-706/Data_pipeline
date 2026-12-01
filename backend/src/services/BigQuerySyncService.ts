@@ -1,5 +1,5 @@
 import { BigQuery } from '@google-cloud/bigquery';
-import { query, transaction } from '../config/database.js';
+import { query } from '../config/database.js';
 import type { Ga4BqRow } from '../types/syncC.js';
 
 /**

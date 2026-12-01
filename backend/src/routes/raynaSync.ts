@@ -1,7 +1,7 @@
 import { Router } from 'express';
 import { CronExpressionParser } from 'cron-parser';
 import RaynaSyncService from '../services/RaynaSyncService.js';
-import pool, { query } from '../config/database.js';
+import { query } from '../config/database.js';
 import UnifiedContactBuilder from '../services/UnifiedContactBuilder.js';
 import { parseBusinessType } from '../utils/contactTypes.js';
 import DailyBillingSync from '../services/DailyBillingSync.js';

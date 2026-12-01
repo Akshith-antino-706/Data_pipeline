@@ -267,7 +267,6 @@ export async function buildDay4HolidaysData({ contactId, ranking, journeyId, nod
                    || heroProduct?.image_url
                    || FALLBACK_HERO_IMAGE;
 
-  const eidSpecialFallback = HOLIDAY_DESTINATIONS[ranking.eid_special_key];
   const eid_special_offer = {
     image:   eidSpecialProduct?.image_url || FALLBACK_HERO_IMAGE,
     heading: 'Special Eid Al Adha<br />Holiday Deals',

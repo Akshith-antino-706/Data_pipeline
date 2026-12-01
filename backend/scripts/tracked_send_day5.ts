@@ -11,7 +11,6 @@
  */
 
 import crypto from 'crypto';
-import { readFile } from 'fs/promises';
 import EmailRenderer from '../src/services/EmailRenderer.js';
 import { EmailChannel } from '../src/services/channels/EmailChannel.js';
 import UTMService from '../src/services/UTMService.js';

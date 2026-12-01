@@ -101,7 +101,7 @@ async function main() {
   console.log(`\nQueue drained: ${JSON.stringify(finalCounts)}`);
 
   // 5. Inspect outcome
-  const entriesAfter = await showJourneyEntries();
+  await showJourneyEntries();
   await showRecentEvents(entriesBefore.map(e => e.entry_id));
 
   await stopWorkers();
