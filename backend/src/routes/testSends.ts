@@ -26,7 +26,7 @@ import { reserveSend, releaseSend } from '../utils/emailFrequencyCap.js';
 import { SAMPLE_AFFINITY_VARS } from '../services/affinityVars.js';
 import type { PlaceholderContext } from '../types/utilsPlaceholder.js';
 import type { U4TestSendRequest, U4ContentTemplateBodyRow, U4EmailHtmlTemplateRow, U4ContentTemplateFullRow, U4ValRow, U4CountryRow, U4IdNameRow, U4TotalRow, U4ContactListRow, U4ContactSearchRow, U4QaReportRow, U4SendLogRow } from '../types/u4TestSends.js';
-import type { QueryParams, Recipient, EmailTransport, SendAttemptResult, SendAndLogArgs, SendOutcome, ParallelFailure, BatchJob, ResolvedTemplate } from '../types/routesTestSends.js';
+import type { QueryParams, Recipient, SendAttemptResult, SendAndLogArgs, SendOutcome, ParallelFailure, BatchJob, ResolvedTemplate } from '../types/routesTestSends.js';
 import { clampInt, MAX_PAGE } from '../utils/validate.js';
 
 const __filename = fileURLToPath(import.meta.url);

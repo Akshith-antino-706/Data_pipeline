@@ -2,7 +2,6 @@ import { Router } from 'express';
 import { spawn } from 'child_process';
 import { join, dirname } from 'path';
 import { fileURLToPath } from 'url';
-import MySQLSyncService from '../services/MySQLSyncService.js';
 import type { PythonSyncResult } from '../types/routesMisc.js';
 
 const router = Router();

@@ -5,7 +5,7 @@
  * and provides metadata for the Content page template gallery.
  */
 
-import { readFileSync, readdirSync } from 'fs';
+import { readFileSync } from 'fs';
 import { join, dirname } from 'path';
 import { fileURLToPath } from 'url';
 import SEGMENT_EMAIL_CONFIG from '../templates/segmentEmailConfig.js';
@@ -320,7 +320,7 @@ export class BaseTemplateService {
       const html = readFileSync(filePath, 'utf-8');
       _templateCache[templateId] = html;
       return html;
-    } catch (err) {
+    } catch {
       throw new Error(`Template file not found: ${templateId}.html`);
     }
   }

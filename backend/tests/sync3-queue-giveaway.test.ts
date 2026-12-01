@@ -1,7 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
 type Handler = (...args: unknown[]) => void;
-interface Created { name: string; opts: Record<string, unknown> }
 interface WorkerRec { name: string; processor: (job: unknown) => Promise<unknown>; opts: Record<string, unknown>; handlers: Record<string, Handler> }
 
 const st = vi.hoisted(() => ({

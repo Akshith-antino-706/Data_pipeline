@@ -1,4 +1,4 @@
-import { query, transaction } from '../config/database.js';
+import { query } from '../config/database.js';
 
 const RAYNA_TABLES = [
   'rayna_tours', 'rayna_packages', 'rayna_hotels',

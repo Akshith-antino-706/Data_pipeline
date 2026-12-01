@@ -189,7 +189,7 @@ OUTPUT SHAPE (JSON):
 function _extractJson(text: string): ClaudePickResponse {
   if (!text) throw new Error('Empty Claude response');
   // Strip markdown fences if present
-  let s = text.replace(/```(?:json)?\s*/gi, '').replace(/```/g, '').trim();
+  const s = text.replace(/```(?:json)?\s*/gi, '').replace(/```/g, '').trim();
   // Find the first balanced {...} substring by walking braces
   const start = s.indexOf('{');
   if (start === -1) throw new Error('No opening brace in Claude response');

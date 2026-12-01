@@ -8,12 +8,12 @@ import {
   getJourneys, getJourney, enrollJourney,
   processJourney, aiFlowSuggest, getJourneyAnalytics,
   getJourneyCampaignAnalytics, createJourney, updateJourney, deleteJourney,
-  getTemplates, getTemplate, getSegmentationTree, getSegmentCustomers,
-  getCustomSegments, getCustomSegmentCustomers, startJourney, pauseJourney,
+  getTemplates, getTemplate, getSegmentationTree,
+  getCustomSegments, startJourney, pauseJourney,
   previewTemplate as fetchTemplatePreview, getJourneyEntries,
   getJourneyQueueCounts, retryBlockedEntries, getJourneyTimeline,
   getJourneyNodeConversions, previewJourneyNodeEmail,
-  getWhatsAppChannels, getWhatsAppTemplates, getJourneySnapshotStatus, getJourneyNotSent
+  getJourneySnapshotStatus, getJourneyNotSent
 } from '@/lib/api';
 import WhatsAppTemplatePicker from './WhatsAppTemplatePicker';
 import WaCarouselCards from './WaCarouselCards';
@@ -838,7 +838,7 @@ export default function Journeys() {
   const [timeline, setTimeline] = useState<TimelineItem[] | null>(null); // per-node predicted trigger times
 
   // Tracks the real live node (most entries are currently on) — set on journey open/start/process
-  const [liveNodeId, setLiveNodeId] = useState<string | null>(null);
+  const [, setLiveNodeId] = useState<string | null>(null);
 
   const selectedRef = useRef(selected); // always-fresh selected journey id for async callbacks
   useEffect(() => { selectedRef.current = selected; }, [selected]);
@@ -870,7 +870,7 @@ export default function Journeys() {
       } catch { /* silent */ }
     }, pollMs);
     return () => clearInterval(t);
-  }, [detail?.status, detail?.journey_type]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [detail?.status, detail?.journey_type]);
 
   // Refresh queue stats once when journey transitions to completed/paused
   const prevStatusRef = useRef<string | undefined | null>(null);
@@ -880,7 +880,7 @@ export default function Journeys() {
       refreshQueueStats();
     }
     prevStatusRef.current = cur;
-  }, [detail?.status]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [detail?.status]);
 
   const now = useLiveNow(detail?.status === 'active');
 
@@ -1135,7 +1135,7 @@ export default function Journeys() {
       setDetail(d.data!);
       loadTemplates();
       if (d.data?.status === 'active') refreshLiveNode(d.data, d.data?.nodes || []);
-    } catch (err) {
+    } catch {
       if (isCurrent()) {
         selectedRef.current = null;
         setSelected(null);
@@ -1712,7 +1712,7 @@ export default function Journeys() {
     try {
       const res = await aiFlowSuggest(selected!) as ApiData<FlowSuggestions>;
       setSuggestions(res.data!);
-    } catch (err) { showToast('AI analysis failed', 'error'); }
+    } catch { showToast('AI analysis failed', 'error'); }
     setSuggestLoading(false);
   };
 

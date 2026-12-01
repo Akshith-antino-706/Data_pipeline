@@ -58,7 +58,7 @@ export default function GroupDepartmentModal({ open, onClose, onSaved, editGroup
   const toggle = (rec: string) => {
     setSelected((prev) => {
       const s = new Set(prev);
-      s.has(rec) ? s.delete(rec) : s.add(rec);
+      if (s.has(rec)) s.delete(rec); else s.add(rec);
       return s;
     });
   };

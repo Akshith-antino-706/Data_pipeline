@@ -28,7 +28,7 @@ export default class UnifiedContactService {
 
     if (search) {
       params.push(`%${search}%`);
-      const isPhone = /^\+?\d[\d\s\-]{5,}$/.test(search.trim());
+      const isPhone = /^\+?\d[\d\s-]{5,}$/.test(search.trim());
       const isEmail = search.includes('@');
       if (isPhone) {
         conditions.push(`uc.mobile ILIKE $${idx}`);

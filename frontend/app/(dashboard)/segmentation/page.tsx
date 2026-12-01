@@ -221,7 +221,7 @@ export default function CustomerSegmentation() {
     return parts.join(' — ');
   };
 
-  const { totals, statusCounts = [], revenueByType: acicoRevenue } = data || {};
+  const { totals, statusCounts = [] } = data || {};
   const toggle = (key: string) => setExpandedStatus(cur => (cur === key ? null : key));
 
   const barRows: SegmentBarRow[] = statusCounts.map(st => {

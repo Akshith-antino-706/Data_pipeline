@@ -21,7 +21,7 @@ vi.mock('../src/config/database.js', () => ({ default: { query: poolQuery }, que
 vi.mock('../src/services/queue/index.js', () => ({ queueCounts: mockQueueCounts }));
 vi.mock('../src/services/UTMService.js', () => ({ default: { getUserLinkTotals: mockLinkStats } }));
 
-import overviewRouter, { parseRange, resetHomeCache, clearWebsiteCache, resetInsightsCache, getHomeSection, HOME_SECTIONS, HOME_SECTION_TIMEOUT_MS, HOME_QUERY_TIMEOUT_MS, HOME_CACHE_TTL_MS, HOME_FAIL_TTL_MS, HOME_STALE_MAX_MS } from '../src/routes/overview.js';
+import overviewRouter, { parseRange, resetHomeCache, resetInsightsCache, getHomeSection, HOME_SECTIONS, HOME_SECTION_TIMEOUT_MS, HOME_QUERY_TIMEOUT_MS, HOME_CACHE_TTL_MS, HOME_FAIL_TTL_MS, HOME_STALE_MAX_MS } from '../src/routes/overview.js';
 
 type Json = Record<string, unknown>;
 let server: Server;

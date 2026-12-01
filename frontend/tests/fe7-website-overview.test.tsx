@@ -8,7 +8,6 @@ import WebsiteOverview, { periodFrom, periodTo, eventLabel, pagePath, shortDate 
 vi.mock('@/lib/api');
 
 const bodyText = (): string => document.body.textContent ?? '';
-const off = { available: false, reason: 'unavailable' } as const;
 
 function payload(over: Partial<OverviewWebsite> = {}): OverviewWebsite {
   return {

@@ -1,6 +1,6 @@
 import db from '../config/database.js';
 import { isValidEmail, suggestDomain } from '@emailcheck/email-validator-js';
-import { parsePhoneNumber, isValidPhoneNumber } from 'libphonenumber-js';
+import { parsePhoneNumber } from 'libphonenumber-js';
 import Anthropic from '@anthropic-ai/sdk';
 import type { CountryCode } from 'libphonenumber-js';
 import type { EnrichContactRow, EmailEnrichResult, InvalidEmailEntry } from '../types/services_A.js';
@@ -287,7 +287,7 @@ export default class ContactEnrichmentService {
       const response = (msg.content[0] as { text?: string } | undefined)?.text || '';
       const lines = response.trim().split('\n').map(l => l.trim()).filter(Boolean);
       const result: (string | null)[] = emails.map(() => null);
-      const numbered = lines.map(l => /^(\d+)[\.\):]\s*(.*)$/.exec(l));
+      const numbered = lines.map(l => /^(\d+)[.):]\s*(.*)$/.exec(l));
 
       if (numbered.every(m => m !== null)) {
         // Match each fixed email to its input by the number Claude echoed back, never by line order.
@@ -358,7 +358,7 @@ export default class ContactEnrichmentService {
         if (parsed && parsed.isValid()) {
           // Format: country code + number, no +, no spaces
           // e.g. +91 9102524714 → 919102524714
-          const intl = parsed.formatInternational().replace(/[\s\-\(\)]/g, '');
+          const intl = parsed.formatInternational().replace(/[\s\-()]/g, '');
           enrichedMobile = intl.startsWith('+') ? intl.slice(1) : intl;
 
           // Detect country

@@ -159,7 +159,6 @@ export class DataCleaningService {
     `);
 
     let enriched = 0;
-    const batchSize = 100;
     const enrichments: Enrichment[] = [];
 
     for (const row of rows) {

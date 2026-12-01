@@ -36,11 +36,6 @@ afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 const bodyText = (): string => document.body.textContent ?? '';
 
 class FakeResizeObserver { observe(): void {} unobserve(): void {} disconnect(): void {} }
-const lastCall = (name: ApiName): Record<string, unknown> => {
-  const calls = asMock(name).mock.calls;
-  return (calls[calls.length - 1]?.[0] ?? {}) as Record<string, unknown>;
-};
-
 describe('Tag manager (GTM) page', () => {
   beforeEach(() => { vi.stubGlobal('ResizeObserver', FakeResizeObserver); });
 

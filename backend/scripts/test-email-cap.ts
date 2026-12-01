@@ -9,7 +9,9 @@ const id = `TESTCAP${Date.now()}`;
 const key = `cap:u:${id}`;
 const otherKey = `cap:u:${id}_b`;
 let pass = 0, fail = 0;
-const check = (label: string, cond: boolean) => { cond ? (pass++, console.log(`  ✓ ${label}`)) : (fail++, console.log(`  ✗ ${label}`)); };
+const check = (label: string, cond: boolean) => {
+  if (cond) { pass++; console.log(`  ✓ ${label}`); } else { fail++; console.log(`  ✗ ${label}`); }
+};
 
 async function main() {
   console.log(`Cap limit = ${capLimit()} / window\n`);

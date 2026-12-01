@@ -35,7 +35,6 @@ import { isSingleSend, planWaSend, planWaSingle, singleSendParams } from '../waS
 import type { WaSendPlan, WaSinglePlan } from '../waSendPlan.js';
 import { buildWaVars, withWaUtm, RCS_DATA_KEYS } from '../../utils/placeholderResolver.js';
 import { getAffinityVars, usesAffinity, fillAffinityVars } from '../affinityVars.js';
-import { ChatheadEmailChannel } from '../channels/ChatheadEmailChannel.js';
 import { sendJourneyEmail } from '../channels/JourneyEmailSender.js';
 import JourneyService, { getOrGenerateNodeEmail } from '../JourneyService.js';
 import { SendTrackService } from '../SendTrackService.js';
