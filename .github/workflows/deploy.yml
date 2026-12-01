@@ -83,12 +83,18 @@ jobs:
               docker compose build $SERVICES &&
               docker compose up -d --no-deps $SERVICES
             }
+            # "Is it answering?" — a cheap request, not /api/health (that one counts every
+            # journey_entries row and calls the email API, so it takes far longer than a probe).
+            # Backend: any reply below 500 counts (401 = up, just not logged in). Frontend: 2xx/3xx.
+            code() { curl -s -o /dev/null -w '%{http_code}' -m 10 "$1" || true; }
             healthy() {
               for i in $(seq 1 36); do      # up to 3 minutes
                 running=$(docker compose ps --status running --services $SERVICES | wc -l)
-                if [ "$running" -eq 3 ] \
-                  && curl -fsS -m 5 -o /dev/null http://localhost:3001/api/health \
-                  && curl -fsS -m 5 -o /dev/null http://localhost:5176/; then return 0; fi
+                be=$(code http://localhost:3001/api/v3/journeys?limit=1)
+                fe=$(code http://localhost:5176/)
+                echo "check $i: running=$running/3 backend=$be frontend=$fe"
+                if [ "$running" -eq 3 ] && [ "$be" -ge 200 ] && [ "$be" -lt 500 ] \
+                  && [ "$fe" -ge 200 ] && [ "$fe" -lt 400 ]; then return 0; fi
                 sleep 5
               done
               return 1
@@ -99,7 +105,11 @@ jobs:
             else
               echo "::error::New version did not come up healthy — rolling back to ${PREV:0:7}"
               docker compose logs --tail 80 backend frontend || true
-              release "$PREV" && healthy && echo "Rolled back to ${PREV:0:7}." || echo "::error::Rollback also unhealthy — check the server now."
+              if [ "$PREV" = "$SHA" ]; then
+                echo "::error::Server was already on ${SHA:0:7} — nothing older to roll back to. Check the server now."
+              else
+                release "$PREV" && healthy && echo "Rolled back to ${PREV:0:7}." || echo "::error::Rollback also unhealthy — check the server now."
+              fi
               exit 1
             fi
 
