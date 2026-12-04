@@ -2075,6 +2075,8 @@ class JourneyService {
           // fallback / the user's overrides.
           waTemplateFormat:  typeof currentNode.data?.waTemplateFormat === 'string' ? currentNode.data.waTemplateFormat : null,
           waCards:           Array.isArray(currentNode.data?.waCards) ? currentNode.data.waCards : null,
+          // Header image picked/uploaded on the node (normal templates) — every row's img.
+          waImage:           typeof currentNode.data?.waImage === 'string' && currentNode.data.waImage.trim() ? currentNode.data.waImage.trim() : null,
           // 'single' → one ChatHead single-send per contact via the journey-wa worker (when
           // WA_JOURNEY_SINGLE_SEND is on); anything else → the bulk broadcast below.
           waSendMode:        typeof currentNode.data?.waSendMode === 'string' ? currentNode.data.waSendMode : null,
@@ -2701,6 +2703,7 @@ class JourneyService {
             name:         `journey ${journeyId} ${nodeId} (${contacts.length})`,
             sendTime:     new Date(Date.now() + 60 * 1000),
             carousel,
+            headerMedia:  chunk[0].waImage || null,
           });
         } catch (err) {
           result = { success: false, error: (err as Error).message };

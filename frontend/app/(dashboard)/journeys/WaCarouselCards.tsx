@@ -16,6 +16,7 @@
  */
 import { useEffect, useId, useState } from 'react';
 import { getWhatsAppTemplateDetails } from '@/lib/api';
+import { WaImageUpload } from './WaImageUpload';
 import type { TplId, WaCardOverride } from '@/types/f1Journeys';
 
 export interface WaTemplateCardButton { index: number; type: string; subType: string; text: string; value: string; dynamic: boolean }
@@ -137,9 +138,12 @@ export default function WaCarouselCards({ templateId, value, onChange, onFormat 
               <label htmlFor={mediaId} style={help}>
                 Image URL{card.mediaIsUrl ? ' (optional — replaces the template image)' : ' (required — ChatHead has no public image for this card)'}
               </label>
-              <input id={mediaId} type="url" style={ctrl} value={o?.media || ''}
-                placeholder={card.mediaIsUrl && card.media ? card.media : 'https://…'}
-                onChange={e => update(card.index, x => ({ ...x, media: e.target.value }))} />
+              <div style={{ display: 'flex', gap: 6, alignItems: 'flex-start' }}>
+                <input id={mediaId} type="url" style={ctrl} value={o?.media || ''}
+                  placeholder={card.mediaIsUrl && card.media ? card.media : 'https://…'}
+                  onChange={e => update(card.index, x => ({ ...x, media: e.target.value }))} />
+                <WaImageUpload onUploaded={url => update(card.index, x => ({ ...x, media: url }))} />
+              </div>
               {!img && <span style={bad}>This card needs an image URL.</span>}
               {o?.media && !isHttpUrl(o.media) && <span style={bad}>Enter a full https:// link.</span>}
               {card.buttons.map(b => {

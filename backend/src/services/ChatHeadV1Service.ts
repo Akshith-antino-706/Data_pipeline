@@ -192,16 +192,19 @@ export class ChatHeadV1Service {
    *        `carousel` (or the `cardMedia` image list) marks a carousel: card i's image fills
    *        `c{i}_media`, each url_dynamic button fills `c{i}_{j}_url`, and the single-header
    *        `img` is not added.
+   *        `headerMedia` (the node's own header image, an http link) is set as `img` on every
+   *        row, over the row's own value and the template's — not used for a carousel.
    */
   static async buildAndSaveDataFile(contacts: ChatHeadContact[], opts: string | BuildDataFileOptions | null = null): Promise<ChatHeadDataFile> {
     if (!Array.isArray(contacts) || !contacts.length) {
       throw new Error('buildAndSaveDataFile: contacts must be a non-empty array');
     }
-    const { filename = null, defaultMedia = null, cardMedia = null, carousel = null }: BuildDataFileOptions =
+    const { filename = null, defaultMedia = null, headerMedia = null, cardMedia = null, carousel = null }: BuildDataFileOptions =
       (typeof opts === 'string' || opts == null) ? { filename: opts } : opts;
 
-    // Row image → template's own header image → global fallback. Only the last is
-    // generic; the middle one keeps each template looking like itself.
+    // Node image → row image → template's own header image → global fallback. Only the last
+    // is generic; the template's keeps each template looking like itself.
+    const forcedMedia = isHttpUrl(headerMedia) ? String(headerMedia).trim() : null;
     const fallbackMedia = !blank(defaultMedia) ? String(defaultMedia).trim() : WA_DEFAULT_IMG;
     const spec = toCarouselSpec(carousel, cardMedia);
     let mediaFilled = 0;
@@ -242,7 +245,9 @@ export class ChatHeadV1Service {
       }
       // Header media is compulsory: WhatsApp rejects a media template whose header
       // resolves to empty. A row that omits it inherits the template's own image.
-      if (blank(row[MEDIA_KEY])) {
+      if (forcedMedia) {
+        row[MEDIA_KEY] = forcedMedia;
+      } else if (blank(row[MEDIA_KEY])) {
         row[MEDIA_KEY] = fallbackMedia;
         mediaFilled++;
       }
@@ -404,21 +409,23 @@ export class ChatHeadV1Service {
 
   static async sendBroadcast({
     contacts, filename, channelId, channelName, templateId, templateName,
-    name, sendTime, defaultMedia, cardMedia, carousel,
+    name, sendTime, defaultMedia, headerMedia, cardMedia, carousel,
   }: SendBroadcastArgs): Promise<SendBroadcastResult> {
     // Carousel spec, when the caller has one: every row then gets c{i}_media (+ c{i}_{j}_url)
     // instead of a header image. Without it the template is sent exactly as before.
     const cards = toCarouselSpec(carousel, cardMedia);
+    // The node's own header image replaces every row's, so no template lookup is needed.
+    const nodeMedia = !cards && isHttpUrl(headerMedia) ? String(headerMedia).trim() : null;
 
     // Resolve the template's own header image once per send, so any contact whose
     // row has no `img` still goes out with the artwork the template was approved
     // with. An explicit `defaultMedia` from the caller wins over the lookup.
-    const templateMedia = cards ? null : !blank(defaultMedia)
+    const templateMedia = cards || nodeMedia ? null : !blank(defaultMedia)
       ? defaultMedia
       : await this.fetchTemplateMedia(templateId);
 
     const dataFile = await this.buildAndSaveDataFile(contacts, {
-      filename, defaultMedia: templateMedia, carousel: cards,
+      filename, defaultMedia: templateMedia, headerMedia: nodeMedia, carousel: cards,
     });
     const upload   = await this.uploadDataFile(dataFile);
     if (!upload.ok || !upload.chatheadFilename) {

@@ -25,6 +25,8 @@ export interface BuildDataFileOptions {
   filename?: string | null;
   /** Header image used for rows that carry no `img`, e.g. the template's own artwork. */
   defaultMedia?: string | null;
+  /** The node's own header image (an http link): set as `img` on EVERY row, over any row value. */
+  headerMedia?: string | null;
   /** Carousel card images in card order (shorthand for `carousel` with no button URLs). */
   cardMedia?: string[] | null;
   /** Carousel template → rows get c{i}_media (+ c{i}_{j}_url, + the template's vars), no `img`. */
@@ -140,6 +142,9 @@ export interface SendBroadcastArgs extends Omit<CreateBroadcastArgs, 'dataFileId
   filename?: string | null;
   /** Explicit header image; when absent the template's own header image is looked up. */
   defaultMedia?: string | null;
+  /** The node's own header image: every row's `img`, over row values and the template's image.
+   *  Ignored for a carousel. A value that isn't an http(s) link is ignored. */
+  headerMedia?: string | null;
   /** Carousel card images in card order (shorthand for `carousel` with no button URLs). */
   cardMedia?: string[] | null;
   /** Carousel template → rows get c{i}_media (+ c{i}_{j}_url), no header lookup. */

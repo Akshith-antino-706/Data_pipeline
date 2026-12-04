@@ -9,6 +9,7 @@ import { Button, Chip, Field, Input } from '@/components/ui';
 import type { NodeForm, TplId, WaDataMode, WaSendMode } from '@/types/f1Journeys';
 import WhatsAppTemplatePicker from './WhatsAppTemplatePicker';
 import WaCarouselCards from './WaCarouselCards';
+import { WaHeaderImage } from './WaImageUpload';
 import RcsTemplatePicker from './RcsTemplatePicker';
 import {
   CHANNEL_NAMES, CONDITION_LABELS, GOAL_LABELS, defaultNodeName, isGeneratedName, missingTemplateError,
@@ -416,7 +417,7 @@ function NodeFields(p: NodeFieldsProps) {
                   value={{ waChannelId: f.waChannelId, waTemplateId: f.whatsappTemplateId }}
                   onChange={m => set(n => ({
                     ...n, waChannelId: m.waChannelId, waChannelName: m.waChannelName, whatsappTemplateId: m.waTemplateId,
-                    waTemplateId: m.waTemplateId, waTemplateName: m.waTemplateName, waTemplateFormat: m.waTemplateFormat, waCards: null,
+                    waTemplateId: m.waTemplateId, waTemplateName: m.waTemplateName, waTemplateFormat: m.waTemplateFormat, waCards: null, waImage: null,
                     ...(n.waSendMode === 'single' && !WA_SINGLE_SEND_CHANNELS.includes(String(m.waChannelId)) ? { waSendMode: 'broadcast' as const } : {}),
                     ...(clearVars ? { templateVariables: {} } : {}),
                   }), 'template')}
@@ -427,6 +428,11 @@ function NodeFields(p: NodeFieldsProps) {
                   onFormat={fmt => set(n => (n.waTemplateFormat === fmt ? n : { ...n, waTemplateFormat: fmt }))} />
               </div>
               <WaSendModePicker value={f.waSendMode} channelId={f.waChannelId} onChange={v => set(n => ({ ...n, waSendMode: v }))} />
+              {/* Header image: normal templates sent as a broadcast (a carousel has card images, a
+                  single send uses the template as approved). */}
+              {f.whatsappTemplateId != null && f.waTemplateFormat !== 'carousel' && f.waSendMode !== 'single' && (
+                <WaHeaderImage value={f.waImage} onChange={url => set(n => ({ ...n, waImage: url }))} />
+              )}
               {/* A carousel row carries card images, not img/resolver values, and a single send has no
                   .data file at all — the .data contents choice applies to a standard broadcast only. */}
               {!continuous && f.waTemplateFormat !== 'carousel' && f.waSendMode !== 'single' && <WaDataModePicker value={f.waDataMode} onChange={v => set(n => ({ ...n, waDataMode: v }))} />}
