@@ -22,6 +22,8 @@ const PNG = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a
 const AVIF = Buffer.concat([Buffer.from([0, 0, 0, 0x1c]), Buffer.from('ftypavif'), Buffer.alloc(20)]);
 const WEBP = Buffer.concat([Buffer.from('RIFF'), Buffer.alloc(4), Buffer.from('WEBP'), Buffer.alloc(20)]);
 const ENV = { WA_MEDIA_UPLOAD: 'true', WA_MEDIA_S3_BUCKET: 'rayna-wa-media', WA_MEDIA_PUBLIC_BASE: 'https://cdn.example.com/' };
+// expect.stringContaining returns `any`; typed as unknown for the no-unsafe-assignment rule.
+const has = (text: string): unknown => expect.stringContaining(text) as unknown;
 const okCheck = vi.fn(async () => ({ ok: true, status: 200, contentType: 'image/jpeg' }));
 
 describe('waMediaConfig', () => {
@@ -65,7 +67,7 @@ describe('uploadWaImage', () => {
     const r = await uploadWaImage(PNG, { env: ENV, check: okCheck });
     expect(r.ok).toBe(true);
     const cmd = s3Send.mock.calls[0][0] as { input: Record<string, unknown> };
-    expect(cmd.input).toMatchObject({ Bucket: 'rayna-wa-media', ContentType: 'image/png', CacheControl: expect.stringContaining('immutable') });
+    expect(cmd.input).toMatchObject({ Bucket: 'rayna-wa-media', ContentType: 'image/png', CacheControl: has('immutable') });
     expect(String(cmd.input.Key)).toMatch(/^wa-media\/.+\.png$/);
   });
 
@@ -77,8 +79,8 @@ describe('uploadWaImage', () => {
 
   it('names the wrong format (AVIF, WebP) and rejects empty / oversized files', async () => {
     const put = vi.fn();
-    expect(await uploadWaImage(AVIF, { env: ENV, put })).toMatchObject({ ok: false, status: 415, error: expect.stringContaining('AVIF') });
-    expect(await uploadWaImage(WEBP, { env: ENV, put })).toMatchObject({ ok: false, status: 415, error: expect.stringContaining('WebP') });
+    expect(await uploadWaImage(AVIF, { env: ENV, put })).toMatchObject({ ok: false, status: 415, error: has('AVIF') });
+    expect(await uploadWaImage(WEBP, { env: ENV, put })).toMatchObject({ ok: false, status: 415, error: has('WebP') });
     expect(await uploadWaImage(Buffer.alloc(0), { env: ENV, put })).toMatchObject({ ok: false, status: 400 });
     expect(await uploadWaImage({}, { env: ENV, put })).toMatchObject({ ok: false, status: 400 });
     const big = Buffer.concat([JPEG, Buffer.alloc(WA_MEDIA_MAX_BYTES)]);
@@ -88,11 +90,11 @@ describe('uploadWaImage', () => {
 
   it('reports an S3 failure and a link that is not public', async () => {
     expect(await uploadWaImage(JPEG, { env: ENV, put: async () => { throw new Error('AccessDenied'); }, check: okCheck }))
-      .toMatchObject({ ok: false, status: 502, error: expect.stringContaining('AccessDenied') });
+      .toMatchObject({ ok: false, status: 502, error: has('AccessDenied') });
     expect(await uploadWaImage(JPEG, { env: ENV, put: async () => {}, check: async () => ({ ok: false, status: 403, contentType: '' }) }))
-      .toMatchObject({ ok: false, status: 502, error: expect.stringContaining('HTTP 403') });
+      .toMatchObject({ ok: false, status: 502, error: has('HTTP 403') });
     expect(await uploadWaImage(JPEG, { env: ENV, put: async () => {}, check: async () => ({ ok: true, status: 200, contentType: 'text/html' }) }))
-      .toMatchObject({ ok: false, status: 502, error: expect.stringContaining('text/html') });
+      .toMatchObject({ ok: false, status: 502, error: has('text/html') });
   });
 });
 
