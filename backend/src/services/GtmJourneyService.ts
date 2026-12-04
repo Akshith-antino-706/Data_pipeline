@@ -346,6 +346,7 @@ class GtmJourneyService {
           templateName: actionNode.data?.waTemplateName || null,
           name:         `gtm journey ${journeyId} ${nodeId}`,
           sendTime:     new Date(Date.now() + 60 * 1000),
+          headerMedia:  typeof actionNode.data?.waImage === 'string' ? actionNode.data.waImage : null,
         });
       } catch (err) { result = { success: false, error: (err as Error).message }; }
       if (!result?.success) releaseWaSend({ unifiedId: c.id, email: c.email, phone }); // failed send doesn't consume a slot

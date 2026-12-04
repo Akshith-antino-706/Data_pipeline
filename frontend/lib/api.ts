@@ -647,6 +647,18 @@ export const getWhatsAppTemplatesAll = (channel: string, { refresh = false }: { 
 export const previewWhatsAppTemplate = (id: Id) => request(`/api/v3/chathead/templates/${encodeURIComponent(id)}/preview`);
 // templates/get, normalised: format, vars and (carousel) each card's image / body / buttons
 export const getWhatsAppTemplateDetails = (id: Id) => request(`/api/v3/chathead/templates/${encodeURIComponent(id)}/details`);
+// WhatsApp image upload (S3, public link) — on only when the backend has WA_MEDIA_UPLOAD set up.
+export const getWhatsAppMediaStatus = () =>
+  request<{ success: boolean; data: { enabled: boolean; maxBytes: number; types: string[]; reason?: string } }>('/api/v3/chathead/media/status');
+/** Sends the file as the raw body (the server reads the real type from the bytes) → { url }. */
+export async function uploadWhatsAppImage(file: Blob): Promise<string> {
+  const res = await authFetch(`${BASE}/api/v3/chathead/media/upload`, {
+    method: 'POST', headers: { 'Content-Type': file.type || 'application/octet-stream' }, body: file,
+  });
+  const data = await res.json().catch(() => null) as { success?: boolean; error?: string; data?: { url?: string } } | null;
+  if (!res.ok || !data?.data?.url) throw new Error(data?.error || `Upload failed (HTTP ${res.status})`);
+  return data.data.url;
+}
 // ── SMS (Gupshup) test send ──
 export const getSmsConfig    = () => request('/api/v3/gupshup/sms/config');
 export const getSmsTemplates = () => request('/api/v3/gupshup/sms/templates');

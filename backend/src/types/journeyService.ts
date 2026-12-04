@@ -27,6 +27,8 @@ export interface JourneyNodeData {
   waTemplateFormat?: string | null;
   /** Carousel per-card overrides (index = card): image URL and url_dynamic suffixes. Empty → the template's own. */
   waCards?: (WaCardOverride | null)[] | null;
+  /** The node's own header image (normal templates, broadcast): every recipient's `img`. Null → each row's / the template's image. */
+  waImage?: string | null;
   /** 'broadcast' (default, also when absent) | 'single' — one ChatHead single-send per contact (WA_JOURNEY_SINGLE_SEND). */
   waSendMode?: string | null;
   templateVariables?: PlaceholderPayload;
@@ -162,6 +164,8 @@ export interface JourneyActionJobData {
   waTemplateFormat: string | null;
   /** Carousel per-card overrides (index = card): image URL and url_dynamic suffixes. Empty → the template's own. */
   waCards: (WaCardOverride | null)[] | null;
+  /** The node's own header image (normal templates, broadcast): every recipient's `img`. Null → each row's / the template's image. */
+  waImage: string | null;
   /** 'broadcast' (default, also when absent) | 'single' — one ChatHead single-send per contact (WA_JOURNEY_SINGLE_SEND). */
   waSendMode: string | null;
   rcsTemplateCode: string | null;

@@ -43,6 +43,7 @@ export interface ContinuousWaNode extends JourneyNode {
     waTemplateName?: string;
     waTemplateFormat?: string | null;
     waCards?: (WaCardOverride | null)[] | null;
+    waImage?: string | null;
     waSendMode?: string | null;
     [key: string]: unknown;
   };

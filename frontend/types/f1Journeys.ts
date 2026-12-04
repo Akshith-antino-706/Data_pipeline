@@ -42,6 +42,8 @@ export interface NodeForm {
   waTemplateFormat?: string | null;
   /** Carousel per-card overrides (index = card). */
   waCards?: (WaCardOverride | null)[] | null;
+  /** Header image for a normal (non-carousel) template, broadcast only: every recipient's img. */
+  waImage?: string | null;
   /** 'broadcast' (default, also when absent) | 'single'. */
   waSendMode?: WaSendMode | null;
   rcsTemplateCode: string | null;
@@ -74,6 +76,7 @@ export interface JourneyNodeData {
   waDataMode?: WaDataMode | null;
   waTemplateFormat?: string | null;
   waCards?: (WaCardOverride | null)[] | null;
+  waImage?: string | null;
   waSendMode?: WaSendMode | null;
   templateName?: string;
   rcsTemplateCode?: string | null;

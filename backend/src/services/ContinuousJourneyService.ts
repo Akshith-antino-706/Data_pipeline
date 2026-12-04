@@ -363,6 +363,7 @@ class ContinuousJourneyService {
         name:         `gtm journey ${journeyId} ${nodeId} (${sendable.length})`,
         sendTime:     new Date(Date.now() + 60 * 1000),
         carousel,
+        headerMedia:  typeof node.data?.waImage === 'string' ? node.data.waImage : null,
       });
     } catch (err) { result = { success: false, error: (err as Error).message }; }
     // Failed broadcast → give the reserved cap slots back (failures don't consume quota).

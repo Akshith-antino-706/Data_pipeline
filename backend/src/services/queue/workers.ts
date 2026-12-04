@@ -762,6 +762,7 @@ async function processWA(job: Job<JourneySendJobData>): Promise<void> {
         name:         `journey ${d.journeyId} ${d.nodeId} ${d.phone}`,
         sendTime:     new Date(Date.now() + 60 * 1000),
         carousel:     _waCarousel,
+        headerMedia:  d.waImage || null,
       } as Parameters<typeof ChatHeadV1Service.sendBroadcast>[0]);
       sendResult = {
         success:    !!r.success,

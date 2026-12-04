@@ -17,6 +17,7 @@ import {
 } from '@/lib/api';
 import WhatsAppTemplatePicker from './WhatsAppTemplatePicker';
 import WaCarouselCards from './WaCarouselCards';
+import { WaHeaderImage } from './WaImageUpload';
 import RcsTemplatePicker from './RcsTemplatePicker';
 import JourneyList, { useJourneyListState } from './JourneyList';
 import type { JourneyListMeta } from './JourneyList';
@@ -1261,6 +1262,8 @@ export default function Journeys() {
     // re-reads the template from ChatHead, so these are a fallback and the user's overrides only.
     waTemplateFormat: form?.waTemplateFormat ?? null,
     waCards:          form?.waCards          ?? null,
+    // Normal template header image (uploaded or pasted) — every recipient's img. Null → today's behaviour.
+    waImage:          form?.waImage?.trim()  || null,
     // 'single' → one ChatHead single-send per contact; null/'broadcast' → today's broadcast.
     waSendMode:       form?.waSendMode       ?? null,
   });
@@ -1322,6 +1325,7 @@ export default function Journeys() {
       waDataMode: d.waDataMode ?? 'with_values',
       waTemplateFormat: d.waTemplateFormat ?? null,
       waCards: d.waCards ?? null,
+      waImage: d.waImage ?? null,
       waSendMode: d.waSendMode ?? 'broadcast',
       // RCS metadata (so the picker re-selects the saved templateCode)
       rcsTemplateCode: d.rcsTemplateCode ?? (ch === 'rcs' ? (d.templateId as string || null) : null),
@@ -3168,7 +3172,7 @@ export default function Journeys() {
                       <div>
                         <WhatsAppTemplatePicker
                           value={{ waChannelId: nodeForm.waChannelId, waTemplateId: nodeForm.whatsappTemplateId }}
-                          onChange={m => setNodeForm(f => ({ ...f, waChannelId: m.waChannelId, waChannelName: m.waChannelName, whatsappTemplateId: m.waTemplateId, waTemplateId: m.waTemplateId, waTemplateName: m.waTemplateName, waTemplateFormat: m.waTemplateFormat, waCards: null, templateVariables: {},
+                          onChange={m => setNodeForm(f => ({ ...f, waChannelId: m.waChannelId, waChannelName: m.waChannelName, whatsappTemplateId: m.waTemplateId, waTemplateId: m.waTemplateId, waTemplateName: m.waTemplateName, waTemplateFormat: m.waTemplateFormat, waCards: null, waImage: null, templateVariables: {},
                             ...(f.waSendMode === 'single' && !WA_SINGLE_SEND_CHANNELS.includes(String(m.waChannelId)) ? { waSendMode: 'broadcast' as const } : {}) }))}
                         />
                         <WaCarouselCards templateId={nodeForm.whatsappTemplateId} value={nodeForm.waCards}
@@ -3176,6 +3180,9 @@ export default function Journeys() {
                           onFormat={fmt => setNodeForm(f => (f.waTemplateFormat === fmt ? f : { ...f, waTemplateFormat: fmt }))} />
                         <WaSendModePicker value={nodeForm.waSendMode} channelId={nodeForm.waChannelId}
                           onChange={v => setNodeForm(f => ({ ...f, waSendMode: v }))} />
+                        {nodeForm.whatsappTemplateId != null && nodeForm.waTemplateFormat !== 'carousel' && nodeForm.waSendMode !== 'single' && (
+                          <WaHeaderImage value={nodeForm.waImage} onChange={url => setNodeForm(f => ({ ...f, waImage: url }))} />
+                        )}
 
                         {detail?.journey_type !== 'gtm' && nodeForm.waTemplateFormat !== 'carousel' && nodeForm.waSendMode !== 'single' && (
                           <WaDataModePicker value={nodeForm.waDataMode} onChange={v => setNodeForm(f => ({ ...f, waDataMode: v }))} />

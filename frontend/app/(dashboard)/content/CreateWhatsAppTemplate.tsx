@@ -11,13 +11,19 @@
  *   carousel : marketing only — body on top, 2–10 cards (same image|video header, ≤160-char body,
  *              ≤2 buttons with the same layout on every card); no top-level footer/media/buttons
  *
- * Styled to match the other content-screen cards (WhatsApp Test Send etc.):
- * `card` wrapper, --bg-secondary / --border / --text-* tokens, `btn btn-sm`.
+ * Layout: numbered form sections on the left, a live WhatsApp phone preview on the right, and a
+ * sticky submit bar that lists exactly what is still missing.
  */
-import { useState, useEffect, useMemo } from 'react';
-import { MessageSquarePlus, Plus, Trash2, Loader2, CheckCircle2, XCircle } from 'lucide-react';
+import { useState, useEffect, useMemo, type ReactNode } from 'react';
+import {
+  MessageSquarePlus, Plus, Trash2, Loader2, CheckCircle2, XCircle, Receipt, Megaphone, KeyRound,
+  Type, Image as ImageIcon, FileText, Video, GalleryHorizontalEnd, ExternalLink, Phone, Reply, Copy,
+  CheckCheck, CircleAlert, ShieldCheck, RefreshCw, type LucideIcon,
+} from 'lucide-react';
 import { getWhatsAppChannels, createWhatsAppTemplate, getWhatsAppTemplateStatus } from '@/lib/api';
-import type { CSSProperties } from 'react';
+import { Button, Field, Input, Select } from '@/components/ui';
+import { WaImageUpload } from '../journeys/WaImageUpload';
+import s from './CreateWhatsAppTemplate.module.css';
 
 interface WaChannel { id: string | number; name?: string }
 interface TemplateButton { type: string; sub_type: string; value: string; text: string; example: string }
@@ -42,30 +48,75 @@ interface SubmitResult {
   statusData?: TemplateData; statusError?: string;
 }
 
-const CATEGORIES = [
-  { value: 'utility',        label: 'Utility',        hint: 'Order / booking updates' },
-  { value: 'marketing',      label: 'Marketing',      hint: 'Promotions & offers' },
-  { value: 'authentication', label: 'Authentication', hint: 'OTP / verification' },
+const CATEGORIES: { value: string; label: string; hint: string; icon: LucideIcon }[] = [
+  { value: 'utility',        label: 'Utility',        hint: 'Booking confirmations, updates, reminders', icon: Receipt },
+  { value: 'marketing',      label: 'Marketing',      hint: 'Offers, promotions, announcements',         icon: Megaphone },
+  { value: 'authentication', label: 'Authentication', hint: 'One-time passcodes and verification',       icon: KeyRound },
 ];
-const FORMATS = [
-  { value: 'text',           label: 'Text only' },
-  { value: 'media_image',    label: 'Image header' },
-  { value: 'media_document', label: 'Document header' },
-  { value: 'media_video',    label: 'Video header' },
-  { value: 'carousel',       label: 'Carousel (2–10 cards)' },
+const FORMATS: { value: string; label: string; icon: LucideIcon }[] = [
+  { value: 'text',           label: 'Text',     icon: Type },
+  { value: 'media_image',    label: 'Image',    icon: ImageIcon },
+  { value: 'media_video',    label: 'Video',    icon: Video },
+  { value: 'media_document', label: 'Document', icon: FileText },
+  { value: 'carousel',       label: 'Carousel', icon: GalleryHorizontalEnd },
 ];
 const BLANK_BTN = { type: 'quick_reply', sub_type: 'text', value: '', text: '', example: '' };
 const CARD_MIN = 2, CARD_MAX = 10, CARD_BODY_MAX = 160, CARD_BTN_MAX = 2;
+const BODY_MAX = 1024, FOOTER_MAX = 60, BTN_TEXT_MAX = 25, BTN_MAX = 10;
 const blankCard = (): CarouselCardForm => ({ media_file: '', body: '', examples: {}, buttons: [] });
 
 /** Unique {{named}} placeholders in a text, in order of first use. */
 const findPlaceholders = (text: string): string[] =>
   [...new Set([...String(text).matchAll(/\{\{\s*([a-zA-Z0-9_]+)\s*\}\}/g)].map(m => m[1]))];
 
-// shared control + label styles (mirrors WhatsAppTestSend)
-const ctrl = { padding: '8px 10px', borderRadius: 8, border: '1px solid var(--border)', background: 'var(--bg-secondary)', color: 'var(--text-primary)', fontSize: 13, width: '100%' };
-const labelStyle = { fontSize: 11.5, color: 'var(--text-tertiary)', display: 'block' };
-const sectionLabel: CSSProperties = { fontSize: 11.5, color: 'var(--text-tertiary)', fontWeight: 600, textTransform: 'uppercase', letterSpacing: '.05em' };
+const isHttp = (v: string) => /^https?:\/\/\S+$/i.test(v.trim());
+const cx = (...c: (string | false | null | undefined)[]) => c.filter(Boolean).join(' ');
+
+/** Body text for the preview: {{var}} → its example (highlighted), or the raw tag. */
+function PreviewText({ text, examples, empty }: { text: string; examples: Record<string, string>; empty: string }) {
+  if (!text.trim()) return <span className={s.placeholderText}>{empty}</span>;
+  const parts = text.split(/(\{\{\s*[a-zA-Z0-9_]+\s*\}\})/g);
+  return <>{parts.map((p, i) => {
+    const m = p.match(/^\{\{\s*([a-zA-Z0-9_]+)\s*\}\}$/);
+    if (!m) return <span key={i}>{p}</span>;
+    return <span key={i} className={s.ph}>{examples[m[1]]?.trim() || p}</span>;
+  })}</>;
+}
+
+function PreviewMedia({ kind, url }: { kind: string; url: string }) {
+  if (kind === 'document') {
+    return <div className={cx(s.media, s.mediaDoc)}><FileText size={26} aria-hidden="true" /><span>{url ? url.split('/').pop() : 'document.pdf'}</span></div>;
+  }
+  return (
+    <div className={s.media}>
+      {kind === 'image' && isHttp(url)
+        ? <img src={url} alt="" />
+        : kind === 'video' ? <Video size={30} aria-hidden="true" /> : <ImageIcon size={30} aria-hidden="true" />}
+    </div>
+  );
+}
+
+function PreviewButton({ kind, label }: { kind: string; label: string }) {
+  const Icon = kind === 'phone' ? Phone : kind === 'quick_reply' ? Reply : kind === 'otp' ? Copy : ExternalLink;
+  return <div className={s.btn}><Icon size={14} aria-hidden="true" />{label}</div>;
+}
+
+function Section({ n, title, hint, done, children }: { n: number; title: string; hint?: ReactNode; done?: boolean; children: ReactNode }) {
+  return (
+    <section className={s.section} aria-label={title}>
+      <div className={s.secHead}>
+        <span className={cx(s.num, done && s.done)} aria-hidden="true">{done ? <CheckCheck size={13} /> : n}</span>
+        <h4 className={s.secTitle}>{title}</h4>
+        {hint && <span className={s.secHint}>{hint}</span>}
+      </div>
+      {children}
+    </section>
+  );
+}
+
+function Counter({ n, max }: { n: number; max: number }) {
+  return <span className={cx(s.count, n > max && s.over)}>{n}/{max}</span>;
+}
 
 export default function CreateWhatsAppTemplate() {
   const [channels, setChannels] = useState<WaChannel[]>([]);
@@ -90,6 +141,7 @@ export default function CreateWhatsAppTemplate() {
   const isAuth = f.category === 'authentication';
   const isCarousel = !isAuth && f.formate === 'carousel';
   const isMedia = !isAuth && !isCarousel && f.formate !== 'text';
+  const mediaKind = f.formate.replace('media_', '');
 
   const placeholders = useMemo(() => findPlaceholders(f.body), [f.body]);
 
@@ -98,7 +150,7 @@ export default function CreateWhatsAppTemplate() {
   const setCategory = (category: string) => setF(p => ({ ...p, category, ...(category !== 'marketing' && p.formate === 'carousel' ? { formate: 'text' } : {}) }));
   const setFormat = (formate: string) => setF(p => ({ ...p, formate, ...(formate === 'carousel' ? { category: 'marketing' } : {}) }));
 
-  const addButton = () => setButtons(b => [...b, { ...BLANK_BTN }]);
+  const addButton = () => setButtons(b => b.length < BTN_MAX ? [...b, { ...BLANK_BTN }] : b);
   const updateButton = (i: number, patch: Partial<TemplateButton>) => setButtons(b => b.map((x, j) => j === i ? { ...x, ...patch } : x));
   const removeButton = (i: number) => setButtons(b => b.filter((_, j) => j !== i));
 
@@ -189,288 +241,380 @@ export default function CreateWhatsAppTemplate() {
   const canSubmit = f.channel && nameValid && !submitting &&
     (isAuth || (f.body.trim() && (!isMedia || f.media_file.trim()) && (!isCarousel || cardsValid)));
 
+  // What still blocks submitting — shown in the footer instead of a silently disabled button.
+  const missing: string[] = [];
+  if (!f.channel) missing.push('Channel');
+  if (!nameValid) missing.push('Template name');
+  if (!isAuth) {
+    if (!f.body.trim()) missing.push('Message body');
+    if (isMedia && !f.media_file.trim()) missing.push(`${mediaKind[0].toUpperCase()}${mediaKind.slice(1)} link`);
+    if (isCarousel) {
+      cards.forEach((c, i) => {
+        if (!c.media_file.trim()) missing.push(`Card ${i + 1} ${cardFormat}`);
+        else if (c.body.length > CARD_BODY_MAX) missing.push(`Card ${i + 1} text too long`);
+        else if (!cardBtnLayout.every((L, k) => cardButtonFilled(L, c.buttons[k]))) missing.push(`Card ${i + 1} buttons`);
+      });
+    }
+  }
+  const basicsDone = !!f.channel && nameValid;
+  const contentDone = isAuth || (!!f.body.trim() && (!isMedia || !!f.media_file.trim()));
+  const channelName = channels.find(c => String(c.id) === f.channel)?.name;
+
+  const btnPreviewLabel = (b: TemplateButton) => (b.type === 'quick_reply' ? b.value : b.text) || 'Button';
+  const btnPreviewKind = (b: TemplateButton) => b.type === 'quick_reply' ? 'quick_reply' : b.sub_type === 'phone' ? 'phone' : 'url';
+
   return (
-    <div className="card" style={{ padding: 18, marginBottom: 20 }}>
-      <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 4 }}>
-        <MessageSquarePlus size={18} color="#25D366" />
-        <h3 style={{ margin: 0, fontSize: 15, fontWeight: 700, color: 'var(--text-primary)' }}>Create WhatsApp Template</h3>
-      </div>
-      <p style={{ fontSize: 12.5, color: 'var(--text-tertiary)', margin: '0 0 14px' }}>
-        Submit a new WhatsApp template to ChatHead for Meta review. Supports every category, format and button type.
-      </p>
-
-      {err && <div style={{ fontSize: 12, color: '#ef4444', marginBottom: 10 }}>Couldn’t load WhatsApp channels: {err}</div>}
-
-      {/* Channel + name */}
-      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: 12, marginBottom: 12 }}>
-        <label style={labelStyle}>
-          Channel
-          <select value={f.channel} onChange={e => set('channel', e.target.value)} style={{ ...ctrl, marginTop: 4 }}>
-            <option value="">Select channel</option>
-            {channels.map(c => <option key={c.id} value={c.id}>{c.name} (#{c.id})</option>)}
-          </select>
-        </label>
-        <label style={labelStyle}>
-          Template name (a-z, 0-9, _)
-          <input value={f.name} onChange={e => set('name', e.target.value.toLowerCase().replace(/[^a-z0-9_]/g, '_'))}
-            placeholder="rayna_booking_confirmation" style={{ ...ctrl, marginTop: 4, borderColor: f.name && !nameValid ? '#ef4444' : 'var(--border)' }} />
-        </label>
-      </div>
-
-      {/* Category */}
-      <label style={{ ...sectionLabel, display: 'block', marginBottom: 6 }}>Category</label>
-      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))', gap: 8, marginBottom: 14 }}>
-        {CATEGORIES.map(c => {
-          const on = f.category === c.value;
-          return (
-            <button key={c.value} type="button" onClick={() => setCategory(c.value)}
-              style={{ padding: '9px 11px', borderRadius: 8, cursor: 'pointer', textAlign: 'left',
-                border: `1px solid ${on ? '#25D366' : 'var(--border)'}`, background: on ? 'rgba(37,211,102,0.10)' : 'var(--bg-secondary)' }}>
-              <div style={{ fontSize: 12.5, fontWeight: 700, color: on ? '#128C4B' : 'var(--text-primary)' }}>{c.label}</div>
-              <div style={{ fontSize: 10.5, color: 'var(--text-tertiary)', marginTop: 2 }}>{c.hint}</div>
-            </button>
-          );
-        })}
-      </div>
-
-      {isAuth ? (
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: 12, marginBottom: 14 }}>
-          <label style={labelStyle}>
-            Code expiry (minutes)
-            <input type="number" min="1" max="90" value={f.code_expiration_minutes} onChange={e => set('code_expiration_minutes', e.target.value)} style={{ ...ctrl, marginTop: 4 }} />
-          </label>
-          <label style={{ ...labelStyle, display: 'flex', alignItems: 'center', gap: 8, alignSelf: 'end', paddingBottom: 9 }}>
-            <input type="checkbox" checked={f.add_security_recommendation} onChange={e => set('add_security_recommendation', e.target.checked)}
-              style={{ width: 16, height: 16, flex: 'none', margin: 0, padding: 0 }} />
-            Add security recommendation
-          </label>
-          <div style={{ gridColumn: '1 / -1', fontSize: 11.5, color: 'var(--text-tertiary)' }}>
-            Authentication templates auto-include a <strong>COPY_CODE OTP</strong> button — no body or media needed.
-          </div>
+    <div className={s.root}>
+      <div className={s.head}>
+        <div className={s.badge}><MessageSquarePlus size={20} aria-hidden="true" /></div>
+        <div className={s.headText}>
+          <h3 className={s.title}>Create WhatsApp template</h3>
+          <p className={s.sub}>Build the message, check the preview, then submit it to Meta for review through ChatHead.</p>
         </div>
-      ) : (
-        <>
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: 12, marginBottom: 12 }}>
-            <label style={labelStyle}>
-              Format
-              <select value={f.formate} onChange={e => setFormat(e.target.value)} style={{ ...ctrl, marginTop: 4 }}>
-                {FORMATS.map(o => <option key={o.value} value={o.value}>{o.label}</option>)}
-              </select>
-            </label>
-            {isMedia && (
-              <label style={labelStyle}>
-                Media file URL ({f.formate.replace('media_', '')})
-                <input value={f.media_file} onChange={e => set('media_file', e.target.value)} placeholder="https://…/example.jpg" style={{ ...ctrl, marginTop: 4 }} />
-              </label>
-            )}
-          </div>
+        <div className={s.flow} aria-hidden="true">
+          <span className={cx(s.flowStep, s.on)}>Build</span>›<span className={cx(s.flowStep, result?.ok && s.on)}>Meta review</span>›<span className={s.flowStep}>Use in journey</span>
+        </div>
+      </div>
 
-          <label style={labelStyle}>
-            Body — use {'{{placeholder}}'} for variables
-            <textarea value={f.body} onChange={e => set('body', e.target.value)} rows={4}
-              placeholder="Hi {{customer_name}}, your booking {{booking_id}} is confirmed…"
-              style={{ ...ctrl, marginTop: 4, minHeight: 90, resize: 'vertical', fontFamily: 'inherit' }} />
-          </label>
+      <div className={s.body}>
+        <div className={s.form}>
+          {err && <div className="ui-err" role="alert">Couldn’t load WhatsApp channels: {err}</div>}
 
-          {placeholders.length > 0 && (
-            <div style={{ marginTop: 12 }}>
-              <label style={{ ...sectionLabel, display: 'block', marginBottom: 6 }}>Example values (for review)</label>
-              <div style={{ display: 'grid', gap: 8 }}>
-                {placeholders.map(ph => (
-                  <div key={ph} style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                    <code style={{ fontSize: 12, minWidth: 130, color: 'var(--text-secondary)' }}>{`{{${ph}}}`}</code>
-                    <input value={examples[ph] || ''} onChange={e => setExamples(x => ({ ...x, [ph]: e.target.value }))} placeholder={`example for ${ph}`} style={ctrl} />
-                  </div>
-                ))}
-              </div>
+          {/* 1 — Basics */}
+          <Section n={1} title="Basics" done={basicsDone}>
+            <div className={s.row2}>
+              <Field label="Channel" required>
+                {p => (
+                  <Select {...p} value={f.channel} onChange={e => set('channel', e.target.value)}>
+                    <option value="">Select a channel…</option>
+                    {channels.map(c => <option key={c.id} value={c.id}>{c.name} (#{c.id})</option>)}
+                  </Select>
+                )}
+              </Field>
+              <Field label="Template name" required
+                help={<span className={s.nameHint}>Lowercase letters, numbers and <code>_</code> only. Can’t be changed later.</span>}
+                error={f.name && !nameValid ? 'Use lowercase letters, numbers and underscores only.' : undefined}>
+                {p => <Input {...p} value={f.name} placeholder="rayna_booking_confirmation"
+                  onChange={e => set('name', e.target.value.toLowerCase().replace(/[^a-z0-9_]/g, '_'))} />}
+              </Field>
             </div>
-          )}
+          </Section>
 
-          {isCarousel ? (
-            <div style={{ marginTop: 16 }}>
-              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: 12, marginBottom: 12 }}>
-                <label style={labelStyle}>
-                  Card header (same on every card)
-                  <select value={cardFormat} onChange={e => setCardFormat(e.target.value === 'video' ? 'video' : 'image')} style={{ ...ctrl, marginTop: 4 }}>
-                    <option value="image">Image</option>
-                    <option value="video">Video</option>
-                  </select>
+          {/* 2 — Category */}
+          <Section n={2} title="Category" hint="Meta prices and reviews each category differently" done>
+            <div className={s.tiles} role="radiogroup" aria-label="Category">
+              {CATEGORIES.map(c => {
+                const Icon = c.icon;
+                return (
+                  <button key={c.value} type="button" role="radio" aria-checked={f.category === c.value} className={s.tile} onClick={() => setCategory(c.value)}>
+                    <span className={s.tileIcon}><Icon size={16} aria-hidden="true" /></span>
+                    <span className={s.tileName}>{c.label}</span>
+                    <span className={s.tileHint}>{c.hint}</span>
+                  </button>
+                );
+              })}
+            </div>
+          </Section>
+
+          {isAuth ? (
+            <Section n={3} title="Code settings" done>
+              <div className={s.row2}>
+                <Field label="Code expires after (minutes)" help="Between 1 and 90.">
+                  {p => <Input {...p} type="number" min={1} max={90} value={f.code_expiration_minutes} onChange={e => set('code_expiration_minutes', e.target.value)} />}
+                </Field>
+                <label className={s.toggleRow} style={{ alignSelf: 'center' }}>
+                  <input type="checkbox" checked={f.add_security_recommendation} onChange={e => set('add_security_recommendation', e.target.checked)} />
+                  Add “Do not share this code” note
                 </label>
               </div>
-
-              {/* Button layout shared by every card */}
-              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 8 }}>
-                <span style={sectionLabel}>Card buttons (same on every card, max {CARD_BTN_MAX})</span>
-                <button type="button" onClick={addCardBtn} disabled={cardBtnLayout.length >= CARD_BTN_MAX} className="btn btn-sm" style={{ gap: 5, padding: '5px 10px' }}>
-                  <Plus size={13} /> Add button
-                </button>
+              <div className={s.infoBox}>
+                <ShieldCheck size={16} aria-hidden="true" style={{ flex: 'none', marginTop: 1 }} />
+                Authentication templates use Meta’s fixed wording and always include a <strong>&nbsp;Copy code&nbsp;</strong> button — no body or media needed.
               </div>
-              <div style={{ display: 'flex', flexDirection: 'column', gap: 8, marginBottom: 6 }}>
-                {cardBtnLayout.map((L, k) => (
-                  <div key={k} style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
-                    <span style={{ fontSize: 12, color: 'var(--text-tertiary)', minWidth: 62 }}>Button {k + 1}</span>
-                    <select value={L.type === 'call_to_action' ? L.sub_type : L.type} onChange={e => setCardBtnType(k, e.target.value)} style={{ ...ctrl, flex: 1 }}>
-                      <option value="url">URL</option>
-                      <option value="url_dynamic">Dynamic URL ({'{{1}}'})</option>
-                      <option value="phone">Phone</option>
-                      <option value="quick_reply">Quick reply</option>
-                    </select>
-                    <button type="button" onClick={() => removeCardBtn(k)} title="Remove"
-                      style={{ flexShrink: 0, width: 36, height: 36, borderRadius: 8, border: '1px solid var(--border)', background: 'var(--bg-secondary)', color: '#ef4444', cursor: 'pointer', display: 'inline-flex', alignItems: 'center', justifyContent: 'center' }}>
-                      <Trash2 size={14} />
-                    </button>
-                  </div>
-                ))}
-              </div>
-              <div style={{ fontSize: 11.5, color: 'var(--text-tertiary)', marginBottom: 14 }}>
-                Sending through the single-send API supports URL buttons only. A Dynamic URL needs a value for {'{{1}}'} on every card at send time.
-              </div>
-
-              {/* Cards */}
-              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 8 }}>
-                <span style={sectionLabel}>Cards ({cards.length}/{CARD_MAX})</span>
-                <button type="button" onClick={addCard} disabled={cards.length >= CARD_MAX} className="btn btn-sm" style={{ gap: 5, padding: '5px 10px' }}>
-                  <Plus size={13} /> Add card
-                </button>
-              </div>
-              <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-                {cards.map((c, i) => {
-                  const phs = findPlaceholders(c.body);
-                  const tooLong = c.body.length > CARD_BODY_MAX;
-                  return (
-                    <div key={i} style={{ border: '1px solid var(--border)', borderRadius: 8, padding: 12, background: 'var(--bg-secondary)' }}>
-                      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 8 }}>
-                        <span style={{ fontSize: 12.5, fontWeight: 700, color: 'var(--text-primary)' }}>Card {i + 1}</span>
-                        <button type="button" onClick={() => removeCard(i)} disabled={cards.length <= CARD_MIN} title={cards.length <= CARD_MIN ? `At least ${CARD_MIN} cards` : 'Remove card'}
-                          style={{ width: 30, height: 30, borderRadius: 8, border: '1px solid var(--border)', background: 'var(--bg-secondary)', color: cards.length <= CARD_MIN ? 'var(--text-tertiary)' : '#ef4444', cursor: cards.length <= CARD_MIN ? 'not-allowed' : 'pointer', display: 'inline-flex', alignItems: 'center', justifyContent: 'center' }}>
-                          <Trash2 size={13} />
-                        </button>
-                      </div>
-                      <label style={labelStyle}>
-                        {cardFormat === 'video' ? 'Video' : 'Image'} URL
-                        <input value={c.media_file} onChange={e => updateCard(i, { media_file: e.target.value })} placeholder={`https://…/card-${i + 1}.${cardFormat === 'video' ? 'mp4' : 'jpg'}`} style={{ ...ctrl, marginTop: 4 }} />
-                      </label>
-                      <label style={{ ...labelStyle, display: 'block', marginTop: 8 }}>
-                        Card text (optional, max {CARD_BODY_MAX}) — {'{{placeholder}}'} allowed
-                        <textarea value={c.body} onChange={e => updateCard(i, { body: e.target.value })} rows={2}
-                          placeholder="Desert Safari with {{extra}}"
-                          style={{ ...ctrl, marginTop: 4, resize: 'vertical', fontFamily: 'inherit', borderColor: tooLong ? '#ef4444' : 'var(--border)' }} />
-                        <span style={{ fontSize: 11, color: tooLong ? '#ef4444' : 'var(--text-tertiary)' }}>{c.body.length}/{CARD_BODY_MAX}</span>
-                      </label>
-                      {phs.map(ph => (
-                        <div key={ph} style={{ display: 'flex', alignItems: 'center', gap: 8, marginTop: 6 }}>
-                          <code style={{ fontSize: 12, minWidth: 130, color: 'var(--text-secondary)' }}>{`{{${ph}}}`}</code>
-                          <input value={c.examples[ph] || ''} onChange={e => updateCard(i, { examples: { ...c.examples, [ph]: e.target.value } })} placeholder={`example for ${ph}`} style={ctrl} />
-                        </div>
-                      ))}
-                      {cardBtnLayout.map((L, k) => {
-                        const v = c.buttons[k] || {};
-                        return (
-                          <div key={k} style={{ display: 'grid', gridTemplateColumns: L.type === 'quick_reply' ? '1fr' : 'repeat(auto-fit, minmax(160px,1fr))', gap: 8, marginTop: 8 }}>
-                            {L.type === 'quick_reply' ? (
-                              <input value={v.value || ''} onChange={e => updateCardButton(i, k, { value: e.target.value })} placeholder={`Button ${k + 1} label (e.g. More info)`} style={ctrl} />
-                            ) : (
-                              <>
-                                <input value={v.text || ''} onChange={e => updateCardButton(i, k, { text: e.target.value })} placeholder={`Button ${k + 1} text (e.g. Book Now)`} style={ctrl} />
-                                <input value={v.value || ''} onChange={e => updateCardButton(i, k, { value: e.target.value })}
-                                  placeholder={L.sub_type === 'phone' ? '+971500000000' : (L.type === 'url_dynamic' ? 'https://www.raynatours.com/{{1}}' : 'https://…')} style={ctrl} />
-                                {L.type === 'url_dynamic' && <input value={v.example || ''} onChange={e => updateCardButton(i, k, { example: e.target.value })} placeholder="Example for {{1}} (e.g. dubai/desert-safari)" style={{ ...ctrl, gridColumn: '1 / -1' }} />}
-                              </>
-                            )}
-                          </div>
-                        );
-                      })}
-                    </div>
-                  );
-                })}
-              </div>
-            </div>
+            </Section>
           ) : (
-          <>
-          <label style={{ ...labelStyle, display: 'block', marginTop: 12 }}>
-            Footer (optional)
-            <input value={f.footer_text} onChange={e => set('footer_text', e.target.value)} placeholder="Rayna Tours - raynatours.com" style={{ ...ctrl, marginTop: 4 }} />
-          </label>
+            <>
+              {/* 3 — Format & content */}
+              <Section n={3} title="Format & content" done={contentDone}>
+                <div className={cx(s.tiles, s.tilesSm)} role="radiogroup" aria-label="Format">
+                  {FORMATS.map(o => {
+                    const Icon = o.icon;
+                    return (
+                      <button key={o.value} type="button" role="radio" aria-checked={f.formate === o.value} className={cx(s.tile, s.tileSm)} onClick={() => setFormat(o.value)}
+                        title={o.value === 'carousel' ? '2–10 swipeable cards (Marketing only)' : undefined}>
+                        <span className={s.tileIcon}><Icon size={14} aria-hidden="true" /></span>
+                        <span className={s.tileName}>{o.label}</span>
+                      </button>
+                    );
+                  })}
+                </div>
 
-          {/* Buttons */}
-          <div style={{ marginTop: 16 }}>
-            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 8 }}>
-              <span style={sectionLabel}>Buttons (optional)</span>
-              <button type="button" onClick={addButton} className="btn btn-sm" style={{ gap: 5, padding: '5px 10px' }}>
-                <Plus size={13} /> Add button
-              </button>
-            </div>
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-              {buttons.map((b, i) => (
-                <div key={i} style={{ border: '1px solid var(--border)', borderRadius: 8, padding: 12, background: 'var(--bg-secondary)' }}>
-                  <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
-                    <select value={b.type} onChange={e => {
-                      const type = e.target.value;
-                      const sub_type = type === 'quick_reply' ? 'text' : 'url';
-                      updateButton(i, { ...BLANK_BTN, type, sub_type });
-                    }} style={{ ...ctrl, flex: 1 }}>
-                      <option value="quick_reply">Quick reply</option>
-                      <option value="call_to_action">Call to action</option>
-                      <option value="url_dynamic">Dynamic URL ({'{{1}}'})</option>
-                    </select>
-                    {b.type === 'call_to_action' && (
-                      <select value={b.sub_type} onChange={e => updateButton(i, { sub_type: e.target.value })} style={{ ...ctrl, width: 110 }}>
-                        <option value="url">URL</option>
-                        <option value="phone">Phone</option>
-                      </select>
+                {isMedia && (
+                  <Field label={`Header ${mediaKind}`} required
+                    help={f.formate === 'media_image' ? 'A sample image for Meta’s review — paste a link or upload a JPEG/PNG.' : `A public link to a sample ${mediaKind} for Meta’s review.`}>
+                    {p => (
+                      <div className={s.inputWithAction}>
+                        <Input {...p} value={f.media_file} onChange={e => set('media_file', e.target.value)} placeholder={`https://…/example.${f.formate === 'media_video' ? 'mp4' : f.formate === 'media_document' ? 'pdf' : 'jpg'}`} />
+                        {/* Upload is for images only (JPEG/PNG); video and document headers stay as links. */}
+                        {f.formate === 'media_image' && <WaImageUpload onUploaded={url => set('media_file', url)} />}
+                      </div>
                     )}
-                    <button type="button" onClick={() => removeButton(i)} title="Remove"
-                      style={{ flexShrink: 0, width: 36, height: 36, borderRadius: 8, border: '1px solid var(--border)', background: 'var(--bg-secondary)', color: '#ef4444', cursor: 'pointer', display: 'inline-flex', alignItems: 'center', justifyContent: 'center' }}>
-                      <Trash2 size={14} />
-                    </button>
+                  </Field>
+                )}
+
+                <Field label={<span className={s.labelRow}>{isCarousel ? 'Message above the cards' : 'Message body'}<Counter n={f.body.length} max={BODY_MAX} /></span>} required
+                  help={<>Add variables as <code>{'{{customer_name}}'}</code>. Each one needs an example value for Meta.</>}>
+                  {p => <textarea {...p} className={cx('ui-input', s.textarea)} value={f.body} rows={5} onChange={e => set('body', e.target.value)}
+                    placeholder="Hi {{customer_name}}, your booking {{booking_id}} is confirmed…" />}
+                </Field>
+
+                {placeholders.length > 0 && (
+                  <div className={s.vars}>
+                    <span className={s.varsHead}>Example values ({placeholders.length}) — shown to Meta and in the preview</span>
+                    {placeholders.map(ph => (
+                      <div key={ph} className={s.varRow}>
+                        <span className={s.varChip} title={`{{${ph}}}`}>{`{{${ph}}}`}</span>
+                        <Input aria-label={`Example for ${ph}`} value={examples[ph] || ''} onChange={e => setExamples(x => ({ ...x, [ph]: e.target.value }))} placeholder={`e.g. value for ${ph}`} />
+                      </div>
+                    ))}
                   </div>
-                  <div style={{ display: 'grid', gridTemplateColumns: b.type === 'quick_reply' ? '1fr' : 'repeat(auto-fit, minmax(180px,1fr))', gap: 8, marginTop: 8 }}>
-                    {b.type === 'quick_reply' ? (
-                      <input value={b.value} onChange={e => updateButton(i, { value: e.target.value })} placeholder="Button label (e.g. View Deals)" style={ctrl} />
-                    ) : (
+                )}
+
+                {!isCarousel && (
+                  <Field label={<span className={s.labelRow}>Footer (optional)<Counter n={f.footer_text.length} max={FOOTER_MAX} /></span>}>
+                    {p => <Input {...p} value={f.footer_text} onChange={e => set('footer_text', e.target.value)} placeholder="Rayna Tours · raynatours.com" />}
+                  </Field>
+                )}
+              </Section>
+
+              {isCarousel ? (
+                /* 4 — Cards */
+                <Section n={4} title="Cards" hint={`${cards.length} of ${CARD_MAX} · every card shares the same header type and buttons`} done={cardsValid}>
+                  <div className={s.row2}>
+                    <Field label="Card header">
+                      {p => (
+                        <Select {...p} value={cardFormat} onChange={e => setCardFormat(e.target.value === 'video' ? 'video' : 'image')}>
+                          <option value="image">Image</option>
+                          <option value="video">Video</option>
+                        </Select>
+                      )}
+                    </Field>
+                  </div>
+
+                  <div className={s.listHead}>
+                    <span className={s.listTitle}>Card buttons ({cardBtnLayout.length}/{CARD_BTN_MAX})</span>
+                    <Button size="sm" onClick={addCardBtn} disabled={cardBtnLayout.length >= CARD_BTN_MAX}><Plus size={13} aria-hidden="true" /> Add button</Button>
+                  </div>
+                  {cardBtnLayout.length === 0
+                    ? <div className={s.empty}>No buttons — cards will show image and text only.</div>
+                    : cardBtnLayout.map((L, k) => (
+                      <div key={k} className={s.itemHead}>
+                        <span className={s.itemTitle} style={{ minWidth: 64 }}>Button {k + 1}</span>
+                        <Select aria-label={`Card button ${k + 1} type`} value={L.type === 'call_to_action' ? L.sub_type : L.type} onChange={e => setCardBtnType(k, e.target.value)} style={{ flex: 1 }}>
+                          <option value="url">Website link</option>
+                          <option value="url_dynamic">Website link with {'{{1}}'}</option>
+                          <option value="phone">Call phone number</option>
+                          <option value="quick_reply">Quick reply</option>
+                        </Select>
+                        <Button icon size="sm" variant="ghost" aria-label={`Remove button ${k + 1}`} onClick={() => removeCardBtn(k)}><Trash2 size={14} /></Button>
+                      </div>
+                    ))}
+                  <span className={s.note}>Journeys can also send carousels one by one (single send), which supports link buttons only. A link with {'{{1}}'} needs its value on every card when sending.</span>
+
+                  <div className={s.listHead}>
+                    <span className={s.listTitle}>Cards</span>
+                    <Button size="sm" onClick={addCard} disabled={cards.length >= CARD_MAX}><Plus size={13} aria-hidden="true" /> Add card</Button>
+                  </div>
+                  {cards.map((c, i) => {
+                    const phs = findPlaceholders(c.body);
+                    return (
+                      <div key={i} className={s.item}>
+                        <div className={s.itemHead}>
+                          <span className={s.itemTitle}>Card {i + 1}</span>
+                          <span style={{ flex: 1 }} />
+                          <Button icon size="sm" variant="ghost" aria-label={`Remove card ${i + 1}`} onClick={() => removeCard(i)} disabled={cards.length <= CARD_MIN}
+                            title={cards.length <= CARD_MIN ? `At least ${CARD_MIN} cards` : 'Remove card'}><Trash2 size={14} /></Button>
+                        </div>
+                        <div className={s.cardItem}>
+                          <div className={s.thumb}>
+                            {cardFormat === 'image' && isHttp(c.media_file) ? <img src={c.media_file} alt={`Card ${i + 1}`} /> : cardFormat === 'video' ? <Video size={22} aria-hidden="true" /> : <ImageIcon size={22} aria-hidden="true" />}
+                          </div>
+                          <div className={s.cardFields}>
+                            <div className={s.inputWithAction}>
+                              <Input aria-label={`Card ${i + 1} ${cardFormat} link`} value={c.media_file} onChange={e => updateCard(i, { media_file: e.target.value })}
+                                placeholder={`${cardFormat === 'video' ? 'Video' : 'Image'} link — https://…/card-${i + 1}.${cardFormat === 'video' ? 'mp4' : 'jpg'}`} />
+                              {cardFormat === 'image' && <WaImageUpload onUploaded={url => updateCard(i, { media_file: url })} />}
+                            </div>
+                            <div>
+                              <textarea aria-label={`Card ${i + 1} text`} className={cx('ui-input', s.textarea)} style={{ minHeight: 60 }} rows={2} value={c.body}
+                                onChange={e => updateCard(i, { body: e.target.value })} placeholder="Card text (optional), e.g. Desert Safari from AED 99"
+                                aria-invalid={c.body.length > CARD_BODY_MAX || undefined} />
+                              <div className={s.labelRow}><span className={s.note}>Optional · variables allowed</span><Counter n={c.body.length} max={CARD_BODY_MAX} /></div>
+                            </div>
+                            {phs.map(ph => (
+                              <div key={ph} className={s.varRow}>
+                                <span className={s.varChip}>{`{{${ph}}}`}</span>
+                                <Input aria-label={`Card ${i + 1} example for ${ph}`} value={c.examples[ph] || ''} onChange={e => updateCard(i, { examples: { ...c.examples, [ph]: e.target.value } })} placeholder={`e.g. value for ${ph}`} />
+                              </div>
+                            ))}
+                            {cardBtnLayout.map((L, k) => {
+                              const v = c.buttons[k] || {};
+                              return (
+                                <div key={k} className={s.itemGrid}>
+                                  {L.type === 'quick_reply' ? (
+                                    <Input aria-label={`Card ${i + 1} button ${k + 1} label`} value={v.value || ''} onChange={e => updateCardButton(i, k, { value: e.target.value })} placeholder={`Button ${k + 1} label, e.g. More info`} maxLength={BTN_TEXT_MAX} />
+                                  ) : (
+                                    <>
+                                      <Input aria-label={`Card ${i + 1} button ${k + 1} text`} value={v.text || ''} onChange={e => updateCardButton(i, k, { text: e.target.value })} placeholder={`Button ${k + 1} text, e.g. Book now`} maxLength={BTN_TEXT_MAX} />
+                                      <Input aria-label={`Card ${i + 1} button ${k + 1} ${L.sub_type === 'phone' ? 'phone' : 'link'}`} value={v.value || ''} onChange={e => updateCardButton(i, k, { value: e.target.value })}
+                                        placeholder={L.sub_type === 'phone' ? '+971500000000' : (L.type === 'url_dynamic' ? 'https://www.raynatours.com/{{1}}' : 'https://…')} />
+                                      {L.type === 'url_dynamic' && <Input className={s.spanAll} aria-label={`Card ${i + 1} button ${k + 1} example`} value={v.example || ''} onChange={e => updateCardButton(i, k, { example: e.target.value })} placeholder="Example for {{1}}, e.g. dubai/desert-safari" />}
+                                    </>
+                                  )}
+                                </div>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </Section>
+              ) : (
+                /* 4 — Buttons */
+                <Section n={4} title="Buttons" hint={`Optional · up to ${BTN_MAX}`} done={buttons.length > 0}>
+                  {buttons.length === 0 && <div className={s.empty}>No buttons yet. Add a website link, phone number or quick reply.</div>}
+                  {buttons.map((b, i) => (
+                    <div key={i} className={s.item}>
+                      <div className={s.itemHead}>
+                        <span className={s.itemTitle} style={{ minWidth: 64 }}>Button {i + 1}</span>
+                        <Select aria-label={`Button ${i + 1} type`} style={{ flex: 1 }}
+                          value={b.type === 'call_to_action' ? b.sub_type : b.type}
+                          onChange={e => {
+                            const v = e.target.value;
+                            updateButton(i, v === 'url' || v === 'phone'
+                              ? { ...BLANK_BTN, type: 'call_to_action', sub_type: v }
+                              : { ...BLANK_BTN, type: v, sub_type: v === 'quick_reply' ? 'text' : 'url' });
+                          }}>
+                          <option value="quick_reply">Quick reply</option>
+                          <option value="url">Website link</option>
+                          <option value="url_dynamic">Website link with {'{{1}}'}</option>
+                          <option value="phone">Call phone number</option>
+                        </Select>
+                        <Button icon size="sm" variant="ghost" aria-label={`Remove button ${i + 1}`} onClick={() => removeButton(i)}><Trash2 size={14} /></Button>
+                      </div>
+                      <div className={s.itemGrid}>
+                        {b.type === 'quick_reply' ? (
+                          <Input aria-label={`Button ${i + 1} label`} value={b.value} onChange={e => updateButton(i, { value: e.target.value })} placeholder="Label, e.g. View deals" maxLength={BTN_TEXT_MAX} />
+                        ) : (
+                          <>
+                            <Input aria-label={`Button ${i + 1} text`} value={b.text} onChange={e => updateButton(i, { text: e.target.value })} placeholder="Text, e.g. Book now" maxLength={BTN_TEXT_MAX} />
+                            <Input aria-label={`Button ${i + 1} ${b.sub_type === 'phone' ? 'phone' : 'link'}`} value={b.value} onChange={e => updateButton(i, { value: e.target.value })}
+                              placeholder={b.sub_type === 'phone' ? '+971500000000' : (b.type === 'url_dynamic' ? 'https://…/track/{{1}}' : 'https://…')} />
+                            {b.type === 'url_dynamic' && <Input className={s.spanAll} aria-label={`Button ${i + 1} example`} value={b.example} onChange={e => updateButton(i, { example: e.target.value })} placeholder="Example for {{1}}, e.g. RT-1001" />}
+                          </>
+                        )}
+                      </div>
+                    </div>
+                  ))}
+                  <div><Button size="sm" onClick={addButton} disabled={buttons.length >= BTN_MAX}><Plus size={13} aria-hidden="true" /> Add button</Button></div>
+                </Section>
+              )}
+            </>
+          )}
+        </div>
+
+        {/* Live preview */}
+        <aside className={s.aside} aria-label="WhatsApp preview">
+          <div className={s.asideLabel}><span>Preview</span><span>{f.name || 'untitled'}</span></div>
+          <div className={s.phone}>
+            <div className={s.screen}>
+              <div className={s.chatTop}>
+                <span className={s.avatar}>R</span>
+                <div><div className={s.chatName}>Rayna Tours</div><div className={s.chatSub}>{channelName || 'Business account'}</div></div>
+              </div>
+              <div className={s.chat}>
+                <span className={s.day}>Today</span>
+                {isAuth ? (
+                  <div className={s.bubble}>
+                    <div className={s.text}><strong>123456</strong> is your verification code.{f.add_security_recommendation ? ' For your security, do not share this code.' : ''}</div>
+                    {Number(f.code_expiration_minutes) > 0 && <div className={s.foot}>This code expires in {f.code_expiration_minutes} minutes.</div>}
+                    <div className={s.meta}>10:30</div>
+                    <div className={s.btns}><PreviewButton kind="otp" label="Copy code" /></div>
+                  </div>
+                ) : (
+                  <>
+                    <div className={s.bubble}>
+                      {isMedia && <PreviewMedia kind={mediaKind} url={f.media_file} />}
+                      <div className={s.text}><PreviewText text={f.body} examples={examples} empty="Your message appears here…" /></div>
+                      {!isCarousel && f.footer_text.trim() && <div className={s.foot}>{f.footer_text}</div>}
+                      <div className={s.meta}>10:30</div>
+                      {!isCarousel && buttons.length > 0 && (
+                        <div className={s.btns}>{buttons.map((b, i) => <PreviewButton key={i} kind={btnPreviewKind(b)} label={btnPreviewLabel(b)} />)}</div>
+                      )}
+                    </div>
+                    {isCarousel && (
                       <>
-                        <input value={b.text} onChange={e => updateButton(i, { text: e.target.value })} placeholder="Button text (e.g. Book Now)" style={ctrl} />
-                        <input value={b.value} onChange={e => updateButton(i, { value: e.target.value })} placeholder={b.sub_type === 'phone' ? '+971500000000' : (b.type === 'url_dynamic' ? 'https://…/track/{{1}}' : 'https://…')} style={ctrl} />
-                        {b.type === 'url_dynamic' && <input value={b.example} onChange={e => updateButton(i, { example: e.target.value })} placeholder="Example for {{1}} (e.g. RT-1001)" style={{ ...ctrl, gridColumn: '1 / -1' }} />}
+                        <div className={s.carousel}>
+                          {cards.map((c, i) => (
+                            <div key={i} className={s.cCard}>
+                              <PreviewMedia kind={cardFormat} url={c.media_file} />
+                              <div className={s.text}><PreviewText text={c.body} examples={c.examples} empty={`Card ${i + 1}`} /></div>
+                              {cardBtnLayout.length > 0 && (
+                                <div className={s.btns}>
+                                  {cardBtnLayout.map((L, k) => {
+                                    const v = c.buttons[k] || {};
+                                    return <PreviewButton key={k} kind={L.type === 'quick_reply' ? 'quick_reply' : L.sub_type === 'phone' ? 'phone' : 'url'} label={(L.type === 'quick_reply' ? v.value : v.text) || `Button ${k + 1}`} />;
+                                  })}
+                                </div>
+                              )}
+                            </div>
+                          ))}
+                        </div>
+                        {cards.length > 1 && <span className={s.swipe}>← swipe →</span>}
                       </>
                     )}
-                  </div>
-                </div>
-              ))}
+                  </>
+                )}
+              </div>
             </div>
           </div>
-          </>
-          )}
-        </>
-      )}
+          <span className={s.asideNote}>Approximate preview. Variables show their example values; WhatsApp’s final layout may differ slightly.</span>
+        </aside>
+      </div>
 
-      <div style={{ marginTop: 16, display: 'flex', alignItems: 'center', gap: 12 }}>
-        <button onClick={submit} disabled={!canSubmit} className="btn btn-sm"
-          style={{ gap: 6, border: 'none', padding: '8px 16px', background: canSubmit ? '#25D366' : 'var(--bg-secondary)', color: canSubmit ? '#fff' : 'var(--text-tertiary)', cursor: canSubmit ? 'pointer' : 'not-allowed' }}>
-          {submitting ? <Loader2 size={14} style={{ animation: 'spin 1s linear infinite' }} /> : <MessageSquarePlus size={14} />}
+      <div className={s.footer}>
+        {missing.length ? (
+          <div className={s.missing}><CircleAlert size={14} aria-hidden="true" /> Still needed: {missing.map(m => <span key={m} className={s.missChip}>{m}</span>)}</div>
+        ) : (
+          <span className={s.ready}><CheckCircle2 size={15} aria-hidden="true" /> Ready to submit</span>
+        )}
+        <button type="button" onClick={submit} disabled={!canSubmit} className={s.submit}>
+          {submitting ? <Loader2 size={15} style={{ animation: 'spin 1s linear infinite' }} aria-hidden="true" /> : <MessageSquarePlus size={15} aria-hidden="true" />}
           {submitting ? 'Submitting…' : 'Submit for Meta review'}
         </button>
-        {f.name && !nameValid && <span style={{ fontSize: 12, color: '#ef4444' }}>name: lowercase, digits, underscores only</span>}
       </div>
 
       {result && (
-        <div style={{ marginTop: 14, padding: 12, borderRadius: 8, border: `1px solid ${result.ok ? '#25D36655' : '#ef444455'}`, background: result.ok ? 'rgba(37,211,102,0.07)' : 'rgba(239,68,68,0.07)' }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontWeight: 700, fontSize: 13, color: result.ok ? '#16a34a' : '#ef4444' }}>
-            {result.ok ? <CheckCircle2 size={16} /> : <XCircle size={16} />}
-            {result.ok ? 'Template submitted!' : 'Submission failed'}
+        <div className={cx(s.result, result.ok ? s.ok : s.bad)} role="status">
+          <div className={s.resultHead}>
+            {result.ok ? <CheckCircle2 size={16} aria-hidden="true" /> : <XCircle size={16} aria-hidden="true" />}
+            {result.ok ? 'Template submitted to Meta' : 'Submission failed'}
           </div>
           {result.ok ? (
-            <div style={{ marginTop: 8, fontSize: 12.5, color: 'var(--text-secondary)', display: 'flex', flexDirection: 'column', gap: 3 }}>
-              <div>template_id: <code>{result.data?.template_id}</code></div>
-              <div>meta_id: <code>{result.data?.meta_id}</code></div>
-              <div>status: <strong>{result.statusData?.meta_status || result.data?.meta_status}</strong></div>
-              <div style={{ marginTop: 6 }}>
-                <button type="button" onClick={checkStatus} className="btn btn-sm" style={{ padding: '5px 12px' }}>Refresh status</button>
-                {result.statusError && <span style={{ color: '#ef4444', marginLeft: 8 }}>{result.statusError}</span>}
+            <>
+              <div className={s.kv}>
+                <div className={s.kvItem}>Template ID<code>{result.data?.template_id}</code></div>
+                <div className={s.kvItem}>Meta ID<code>{result.data?.meta_id}</code></div>
+                <div className={s.kvItem}>Status<strong>{result.statusData?.meta_status || result.data?.meta_status}</strong></div>
               </div>
-            </div>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                <Button size="sm" onClick={checkStatus}><RefreshCw size={13} aria-hidden="true" /> Refresh status</Button>
+                {result.statusError && <span className="ui-err">{result.statusError}</span>}
+              </div>
+            </>
           ) : (
-            <div style={{ marginTop: 6, fontSize: 12.5, color: '#ef4444' }}>{result.error}</div>
+            <div className="ui-err">{result.error}</div>
           )}
         </div>
       )}

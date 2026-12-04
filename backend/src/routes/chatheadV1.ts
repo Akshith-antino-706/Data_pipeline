@@ -13,6 +13,7 @@ import type { U2ChBroadcastBody, U2ChRegisterBody, U2ChDataFileBody, U2ChTestSen
 import { clampInt } from '../utils/validate.js';
 import { buildCarouselCards } from '../utils/waCarousel.js';
 import { fetchChatheadTemplatePreview } from '../utils/chatheadTemplatePreview.js';
+import { uploadWaImage, waMediaConfig, WA_MEDIA_MAX_BYTES } from '../services/WaMediaService.js';
 
 const router = express.Router();
 
@@ -143,6 +144,29 @@ router.get('/templates/:id/details', async (req, res) => {
     res.status(502).json({ success: false, error: (err as Error).message });
   }
 });
+
+// GET /api/v3/chathead/media/status — whether image upload is switched on, so the journey
+// editor shows its Upload buttons only when an upload can actually succeed.
+router.get('/media/status', (_req, res) => {
+  const cfg = waMediaConfig();
+  res.json({ success: true, data: { enabled: cfg.enabled, maxBytes: WA_MEDIA_MAX_BYTES, types: ['image/jpeg', 'image/png'], ...(cfg.enabled ? {} : { reason: cfg.reason }) } });
+});
+
+// POST /api/v3/chathead/media/upload — the image file as the raw request body (any
+// Content-Type; the real type is read from the file). JPEG/PNG up to 5 MB → { url } in the
+// public WhatsApp media folder on S3. The limit here is a little above 5 MB so an oversized
+// file gets the service's readable message, not the parser's.
+router.post('/media/upload',
+  express.raw({ type: () => true, limit: WA_MEDIA_MAX_BYTES + 512 * 1024 }),
+  async (req, res) => {
+    try {
+      const r = await uploadWaImage(req.body);
+      if (!r.ok) return res.status(r.status).json({ success: false, error: r.error });
+      res.json({ success: true, data: { url: r.url, contentType: r.contentType, bytes: r.bytes } });
+    } catch (err) {
+      res.status(500).json({ success: false, error: (err as Error).message });
+    }
+  });
 
 // GET /api/v3/chathead/templates/:id/preview — full rendered template HTML
 // (header image + body + footer); see utils/chatheadTemplatePreview.
