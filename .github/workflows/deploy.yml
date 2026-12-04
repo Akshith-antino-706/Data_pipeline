@@ -1,6 +1,9 @@
 # Deploys main to the EC2 host after every merge (and on demand from the Actions tab).
 #
-#   merge to main ─▶ CI (lint, typecheck, tests, build) ─▶ send-window check ─▶ [approval] ─▶ deploy over SSH
+#   merge to main ─▶ CI (lint, typecheck, tests, build) ─▶ [approval] ─▶ deploy over SSH
+#
+# Deploys straight after CI at any time of day (no send-window check). The restart is brief:
+# queued journey jobs live in Redis, which is never restarted, and resume once the backend is up.
 #
 # On the server it only rebuilds and restarts backend, giveaway-consumer and frontend.
 # It never touches Redis (the email queue), never edits .env files, and never deletes
@@ -12,11 +15,6 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
-    inputs:
-      force:
-        description: 'Deploy outside the safe window (06:30–11:30 Dubai)'
-        type: boolean
-        default: false
 
 permissions:
   contents: read
@@ -30,35 +28,8 @@ jobs:
   ci:
     uses: ./.github/workflows/ci.yml
 
-  # Outside 06:30–11:30 Dubai the run stays green but skips `deploy`, with a warning on the
-  # run page saying it still needs deploying.
-  window:
-    needs: ci
-    runs-on: ubuntu-latest
-    outputs:
-      ok: ${{ steps.check.outputs.ok }}
-    steps:
-      - name: Only deploy outside the journey send windows
-        id: check
-        env:
-          FORCE: ${{ inputs.force }}
-        run: |
-          now=$(TZ=Asia/Dubai date +%H%M)
-          echo "Dubai time: $now"
-          if [ "$FORCE" = "true" ] || { [ $((10#$now)) -ge 630 ] && [ $((10#$now)) -le 1130 ]; }; then
-            [ "$FORCE" = "true" ] && echo "Forced deploy."
-            echo "ok=true" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-          echo "ok=false" >> "$GITHUB_OUTPUT"
-          msg="Not deployed: Dubai time ${now:0:2}:${now:2:2} is outside the safe window (06:30–11:30). Deploy later from Actions → Deploy to EC2 → Run workflow (main), or tick 'force'."
-          echo "::warning title=Deploy skipped::$msg"
-          echo "### ⏸ Deploy skipped" >> "$GITHUB_STEP_SUMMARY"
-          echo "$msg" >> "$GITHUB_STEP_SUMMARY"
-
   deploy:
-    needs: window
-    if: needs.window.outputs.ok == 'true'
+    needs: ci
     runs-on: ubuntu-latest
     # Settings → Environments → production: add yourself as a required reviewer to approve each deploy.
     environment: production
